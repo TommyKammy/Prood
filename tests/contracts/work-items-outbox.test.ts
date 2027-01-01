@@ -708,10 +708,20 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     ]);
 
     // 2. Non-member of private project gets 404 on child/grandchild subtask & 403 on write
+    const verifyHidden = await guardRejectedWrite(db, taskTargets, {
+      workspace_id: wksA, event_type: "task.read.denied", actor_user_id: otherMember.userId,
+      channel: "web", target_id: childTask.id, reason_code: "FORBIDDEN",
+    });
     const nonMemberReadSubtask = await harness.request(`/api/v1/tasks/${childTask.id}`, {
       cookieHeader: otherMember.jar.toHeader(),
     });
     expect(nonMemberReadSubtask.status).toBe(404);
+    await verifyHidden();
+    const missing = await harness.request("/api/v1/tasks/tsk_missing", {
+      cookieHeader: otherMember.jar.toHeader(),
+    });
+    expect(missing.status).toBe(404);
+    expect(await nonMemberReadSubtask.json()).toEqual(await missing.json());
 
     // 3. Viewer can read open project task, is denied writing on open project with 403
     const viewerReadOpen = await harness.request(`/api/v1/tasks/${openTask.id}`, {
@@ -719,7 +729,10 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     });
     expect(viewerReadOpen.status).toBe(200);
 
-    const verifyCreateDenied = await guardRejectedWrite(db, taskTargets);
+    const verifyCreateDenied = await guardRejectedWrite(db, taskTargets, {
+      workspace_id: wksA, event_type: "task.create.denied", actor_user_id: viewer.userId,
+      channel: "web", target_id: openProj.id, reason_code: "FORBIDDEN",
+    });
     const viewerCreateOpen = await harness.request(
       `/api/v1/projects/${openProj.id}/tasks`,
       {
@@ -734,7 +747,10 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     );
 
     await verifyCreateDenied();
-    const verifyUpdateDenied = await guardRejectedWrite(db, taskTargets);
+    const verifyUpdateDenied = await guardRejectedWrite(db, taskTargets, {
+      workspace_id: wksA, event_type: "task.update.denied", actor_user_id: viewer.userId,
+      channel: "web", target_id: openTask.id, reason_code: "FORBIDDEN",
+    });
     const viewerUpdateOpen = await harness.request(`/api/v1/tasks/${openTask.id}`, {
       method: "PATCH",
       cookieHeader: viewer.jar.toHeader(),
@@ -759,8 +775,13 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     expect(crossWsRead.status).toBe(404);
 
     // 5. Entry-level auth failures on Web and MCP record outbox events
+    const verifyAnonymous = await guardRejectedWrite(db, taskTargets, {
+      workspace_id: null, event_type: "auth.failed", actor_user_id: null,
+      channel: "web", target_id: null, reason_code: "UNAUTHORIZED",
+    });
     const unauthWebRes = await harness.request(`/api/v1/projects/${openProj.id}/tasks`);
     expect(unauthWebRes.status).toBe(401);
+    await verifyAnonymous();
 
     const badLoginRes = await harness.request("/api/auth/sign-in/email", {
       method: "POST",

@@ -539,32 +539,30 @@ export function createUiPreferencesUseCases(runtime: WorkRuntime) {
       },
     );
     if (!writeAuthz.allowed) {
-      if (sharedLayout || writeAuthz.deniedByDualEnforcement) {
-        const isDelete = mutationAction === "delete";
-        await appendOutbox(repos, {
-          workspaceId: loaded.project.workspaceId,
+      const isDelete = mutationAction === "delete";
+      await appendOutbox(repos, {
+        workspaceId: loaded.project.workspaceId,
+        projectId: loaded.project.id,
+        eventType: isDelete
+          ? "project.view_tab.delete.denied"
+          : "project.view_tab.write.denied",
+        action: isDelete
+          ? "project.view_tab.delete"
+          : "project.view_tab.write",
+        outcome: "denied",
+        actor,
+        targetType: effectiveTargetId === loaded.project.id ? "project" : "project_view_tab",
+        targetId: effectiveTargetId,
+        reasonCode: writeAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+        payload: {
           projectId: loaded.project.id,
-          eventType: isDelete
-            ? "project.view_tab.delete.denied"
-            : "project.view_tab.write.denied",
-          action: isDelete
-            ? "project.view_tab.delete"
-            : "project.view_tab.write",
-          outcome: "denied",
-          actor,
-          targetType: sharedLayout ? "project" : "project_view_tab",
-          targetId: effectiveTargetId,
-          reasonCode: writeAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
-          payload: {
-            projectId: loaded.project.id,
-            ...(sharedLayout ? { scope: "shared" } : {}),
-            ...(writeAuthz.deniedByDualEnforcement ? {
-              accessKitReasonCode: writeAuthz.reasonCode,
-              policyRevision: writeAuthz.policyRevision,
-            } : {}),
-          },
-        });
-      }
+          ...(sharedLayout ? { scope: "shared" } : {}),
+          ...(writeAuthz.deniedByDualEnforcement ? {
+            accessKitReasonCode: writeAuthz.reasonCode,
+            policyRevision: writeAuthz.policyRevision,
+          } : {}),
+        },
+      });
       return { ok: false, result: fail(403, "FORBIDDEN", "error.forbidden") };
     }
     return { ok: true, project: loaded.project };

@@ -5,7 +5,8 @@ import type { KyselyBackedDatabaseClient, ProodDatabase } from "@prood/persisten
 // Use only with isolated, idle fixtures. A concurrent winner legitimately changes these tables.
 const effects = [
   "realtime_events", "task_activity_events", "timeline_task_events", "inbox_items",
-  "email_notifications", "automation_deliveries", "idempotency_records",
+  "email_notifications", "user_notification_preferences", "automation_deliveries",
+  "workflow_deliveries", "task_deliveries", "idempotency_records",
 ] as const;
 
 export const noteTargets = ["notes", "note_revisions", "attachments"] as const;
@@ -21,7 +22,7 @@ export const fieldTargets = [
 export const approvalTargets = [
   ...taskTargets, "task_approvals", "task_approval_answers", "task_approval_assignees",
   "task_approval_receipts", "approval_operations", "approval_operation_changes",
-  "task_approval_reassignments", "approval_delegations", "workflow_deliveries", "workflow_command_results",
+  "task_approval_reassignments", "approval_delegations", "workflow_command_results",
   "approval_operation_reflections", "approval_snapshots", "approval_command_results",
 ] as const;
 
@@ -49,12 +50,41 @@ export async function mutationState(db: KyselyBackedDatabaseClient, targets: rea
   return state;
 }
 
+type Denial = {
+  workspace_id: string | null;
+  event_type: string;
+  actor_user_id: string | null;
+  channel: "web" | "mcp" | "api";
+  target_id: string | null;
+  reason_code: string;
+};
+
+// A prior denial must neither satisfy a new request nor be overwritten.
+// Compare the immutable receipt fields, without printing the audit payload.
+async function deniedEvents(db: KyselyBackedDatabaseClient) {
+  return db.kysely.selectFrom("outbox_events")
+    .select(["event_id", "workspace_id", "event_type", "actor_user_id", "channel",
+      "target_id", "reason_code", "outcome"])
+    .where("outcome", "=", "denied").execute();
+}
+
 export async function guardRejectedWrite(
   db: KyselyBackedDatabaseClient,
   targets: readonly (keyof ProodDatabase)[],
+  expected?: Denial,
 ) {
+  const receipts = expected ? await deniedEvents(db) : [];
+  const ids = new Set(receipts.map(row => row.event_id));
+  const prior = fingerprint(receipts);
   const before = await mutationState(db, targets);
   return async () => {
     expect(await mutationState(db, targets)).toEqual(before);
+    if (expected) {
+      const after = await deniedEvents(db);
+      expect(fingerprint(after.filter(row => ids.has(row.event_id)))).toEqual(prior);
+      expect(after.filter(row => !ids.has(row.event_id))).toEqual([{
+        ...expected, outcome: "denied", event_id: expect.any(String),
+      }]);
+    }
   };
 }

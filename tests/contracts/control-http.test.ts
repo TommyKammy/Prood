@@ -1,3 +1,4 @@
+import { fieldTargets, guardRejectedWrite, noteTargets } from "./rejected-write.js";
 import { it, expect } from "vitest";
 import { setup } from "./worker-job-harness.js";
 import { sessionWrites } from "./control-http-session.js";
@@ -11,14 +12,28 @@ it("requires a session on each of the 50 mounted HTTP writes including repeated 
     const [method, route] = key.split(" ") as [string, string];
     const path = route.replace(/:\w+/g, "fixture");
     for (let attempt = 0; attempt < 2; attempt++) {
+      const verify = await guardRejectedWrite(f.db, [
+        ...fieldTargets, ...noteTargets, "workspace_memberships", "project_memberships",
+        "workspace_invitations", "workspaces", "projects", "project_planning", "instance_settings",
+        "workspace_settings", "users", "user_ui_preferences", "user_workspace_ooo_delegations",
+        "user_favorites", "user_task_priorities", "task_reactions", "task_comment_reactions",
+        "project_overviews", "project_messages", "project_message_replies", "project_message_reactions",
+        "project_message_reply_reactions", "portfolios", "portfolio_projects", "scheduled_jobs",
+        "project_templates", "project_template_versions", "ai_workers", "worker_grants",
+        "worker_assignments", "worker_operations", "worker_audit",
+      ], {
+        workspace_id: null, actor_user_id: null, channel: "web", target_id: null,
+        event_type: "auth.failed", reason_code: "UNAUTHORIZED",
+      });
       const response = await f.app.request(f.origin + path, {
         method, headers: { origin: f.origin, "content-type": "application/json" }, body: "{}",
       });
+      await verify();
       expect(response.status, key).toBe(401);
       expect(await response.json(), key).toMatchObject({ error: { code: "UNAUTHORIZED" } });
     }
   }
-});
+}, 60_000);
 
 it("rechecks worker access on wait, resume and release replays after stop", async () => {
   const f = await setup();

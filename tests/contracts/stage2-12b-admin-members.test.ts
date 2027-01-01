@@ -1023,7 +1023,10 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       }
       const policyPath = "/api/v1/admin/settings/signup-policy";
       const policyBefore = await server.webJson<InstanceSignupPolicyResponse>(policyPath, adminJar);
-      const verifyDeniedPolicy = await guardRejectedWrite(db, ["instance_settings"]);
+      const verifyDeniedPolicy = await guardRejectedWrite(db, ["instance_settings"], {
+        workspace_id: null, event_type: "instance.signup_policy.update.denied",
+        actor_user_id: invitedMe.data.user.id, channel: "web", target_id: null, reason_code: "FORBIDDEN",
+      });
       expect((await server.webJson(policyPath, invitedSignUp.jar, {
         method: "PATCH", json: { expectedUpdatedAt: policyBefore.data.policy.updatedAt,
           signupMode: "allowed_domains", allowedDomains: ["example.com"] },

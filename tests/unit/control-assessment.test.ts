@@ -86,6 +86,13 @@ it("only attributes a state comparison to a single request in a passing test", a
   expect(compareObservations([row]).total.forbiddenStateCompared).toBe(0);
   attributeObservations([start, call, end], passed, lookup, "sqlite");
   expect(compareObservations([row]).total.forbiddenStateCompared).toBe(1);
+  const audited = [...end, "task.create.denied"];
+  attributeObservations([start, call, audited], passed, lookup, "sqlite");
+  attributeObservations([start, call, call, audited], passed, lookup, "postgres");
+  attributeObservations([start, call, [...end, "other.denied"]], passed, lookup, "postgres");
+  expect(compareObservations([row]).total.forbiddenStateAndAudit).toBe(0);
+  attributeObservations([start, call, audited, start, call, end], passed, lookup, "postgres");
+  expect(compareObservations([row]).total.forbiddenStateAndAudit).toBe(1);
 });
 
 it("requires separate positive evidence when the primary test only covers denial", () => {
@@ -98,4 +105,46 @@ it("requires separate positive evidence when the primary test only covers denial
   expect(() => verifyRuns(report(), rows)).toThrow(/companion/);
   expect(() => verifyRuns(report({ ...passing, status: "pending" }), rows)).toThrow(/companion/);
   expect(() => verifyRuns(report(passing, passing), rows)).toThrow(/companion/);
+});
+
+it.each(["http", "mcp"])("keeps only the known %s fixture envelope around one audited operation", async kind => {
+  const { attributeObservations, compareObservations } = await import(pathToFileURL(resolve("scripts/control-results.mjs")).href);
+  const http = kind === "http";
+  const file = "tests/contracts/" + (http ? "i1a-u01-due-change-http" : "mcp-sdk-parity") + ".test.ts";
+  const key = http ? "POST /task" : "MCP create_task";
+  const row = { key, category: kind + "-write", sqlite: {}, postgres: {} };
+  const lookup = new Map([[key, row]]);
+  const test = [file, "case"];
+  const passed = new Set([JSON.stringify(test)]);
+  const start = ["guard:start", "g", ...test];
+  const end = ["guard:verified", "g", ...test, "task.create.denied"];
+  const wrapper = [http ? "POST /api/auth/*" : "POST /mcp", 200, ...test];
+  const call = [key, 403, ...test];
+  const pair = http ? [wrapper, call] : [call, wrapper];
+  attributeObservations([start, ...pair, end], passed, lookup, "sqlite");
+  for (const invalid of [[...pair, call], [...pair].reverse(), pair.map(r => r === wrapper ? [r[0], 401, ...test] : r)]) {
+    attributeObservations([start, ...invalid, end], passed, lookup, "postgres");
+    expect(compareObservations([row]).total.forbiddenStateAndAudit).toBe(0);
+  }
+  attributeObservations([start, ...pair, end], passed, lookup, "postgres");
+  expect(compareObservations([row]).total.forbiddenStateAndAudit).toBe(1);
+});
+
+it.each([401, 404])("requires the same %i rejection and audit on both databases", async code => {
+  const { attributeObservations, pairedAudits } = await import(pathToFileURL(resolve("scripts/control-results.mjs")).href);
+  const key = "GET /task";
+  const row = { key, category: "http-read", postgres: {}, sqlite: {} };
+  const lookup = new Map([[key, row]]);
+  const test = ["file", "case"];
+  const passed = new Set([JSON.stringify(test)]);
+  const record = (db: string, status: number, event: string) => attributeObservations([
+    ["guard:start", "g", ...test], [key, status, ...test], ["guard:verified", "g", ...test, event],
+  ], passed, lookup, db);
+  record("sqlite", code, "expected");
+  expect(pairedAudits(row, code)).toEqual([]);
+  record("postgres", 403, "expected");
+  record("postgres", code, "different");
+  expect(pairedAudits(row, code)).toEqual([]);
+  record("postgres", code, "expected");
+  expect(pairedAudits(row, code)).toEqual([{ file: "file", title: "case", event: "expected" }]);
 });

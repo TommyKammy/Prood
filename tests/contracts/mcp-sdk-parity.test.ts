@@ -700,7 +700,11 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
             expectedTaskVersion: parseToolText<{ taskVersion: number }>(setCf as never).taskVersion,
             values: { [cfId]: "mcp-sdk" } }],
         ] as const) {
-          const checkDenied = await guardRejectedWrite(srv.db, [...fieldTargets, ...noteTargets]);
+          const checkDenied = await guardRejectedWrite(srv.db, [...fieldTargets, ...noteTargets],
+            name === "set_task_custom_fields" ? {
+              workspace_id: wsId, event_type: "task.custom_fields.update", actor_user_id: viewer.userId,
+              channel: "mcp", target_id: createdTask.id, reason_code: "FORBIDDEN",
+            } : undefined);
           const denied = await viewerClient.callTool({ name, arguments: args });
           expect(denied.isError, name).toBe(true);
           expect(parseToolText<McpToolErrorPayload>(denied as never).error.status, name).toBe(403);
@@ -749,7 +753,10 @@ describe(`Stage 5C PR 42b — Official MCP SDK Production Contracts & OTel Telem
         }
 
         // 2. Negative authorization parity: Viewer write -> 403 FORBIDDEN; Outsider private project -> 404 NOT_FOUND
-        const unchanged = await guardRejectedWrite(srv.db, taskTargets);
+        const unchanged = await guardRejectedWrite(srv.db, taskTargets, {
+          workspace_id: wsId, event_type: "task.create.denied", actor_user_id: viewer.userId,
+          channel: "mcp", target_id: pubPrj.id, reason_code: "FORBIDDEN",
+        });
         const viewerWrite = await viewerClient.callTool({
           name: "create_task",
           arguments: {
