@@ -103,3 +103,23 @@ it("requires paired state and explicit audit checks for all 57 response-only ope
     expect(missingComparisons(pair(unverified), [check])).toEqual([check]);
   }
 });
+
+it("does not substitute one 403 comparison for a different audit condition on the same MCP call", async () => {
+  const { permissionChecks } = await import(pathToFileURL(resolve("scripts/control-permission-checks.mjs")).href);
+  const { missingComparisons } = await import(pathToFileURL(resolve("scripts/control-replay-checks.mjs")).href);
+  const key = "MCP apply_project_template";
+  type Check = { key: string; file: string; title: string; code: number; audit: string | false };
+  const checks = (permissionChecks as Check[]).filter(c => c.key === key);
+  expect(checks.map(c => c.code)).toEqual([403, 403]);
+  const [outside, member] = checks;
+  const observed = (cases: Check[]) => ({
+    403: { comparisons: cases.map(c => ({ file: "tests/" + c.file + ".test.ts", title: c.title, audit: c.audit })) },
+  });
+  const missing = (left: Check[], right: Check[]) => missingComparisons(
+    new Map([[key, { sqlite: observed(left), postgres: observed(right) }]]), checks,
+  );
+  expect(missing(checks, checks)).toEqual([]);
+  expect(missing([outside!], checks)).toEqual([member]);
+  expect(missing(checks, [member!])).toEqual([outside]);
+  expect(missing([member!], [outside!])).toEqual(checks);
+});

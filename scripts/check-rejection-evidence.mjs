@@ -43,7 +43,16 @@ const missingSuccess = successes.filter(check => {
 if (successes.length) summary.success = { checks: successes.length, missing: missingSuccess };
 const checkPermissions = process.argv.includes("--permissions");
 const missingPermission = checkPermissions ? missingComparisons(rows, permissionChecks) : [];
-if (checkPermissions) summary.permissions = { checks: permissionChecks.length, missing: missingPermission };
+if (checkPermissions) {
+  // One operation may require both a hidden target and a visible, read-only target.
+  const byPhase = Object.groupBy(permissionChecks, c => c.phase);
+  summary.permissions = {
+    checks: permissionChecks.length,
+    operations: new Set(permissionChecks.map(c => c.key)).size,
+    byPhase: Object.fromEntries(Object.entries(byPhase).map(([phase, group]) => [phase, group.length])),
+    missing: missingPermission,
+  };
+}
 const checkReplays = process.argv.includes("--replays");
 const missingReplay = checkReplays ? missingReplays(rows) : [];
 if (checkReplays) summary.replays = { checks: replayChecks.length, missing: missingReplay };
