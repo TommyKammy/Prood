@@ -585,6 +585,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       api<TaskFollowerMutationResponse>(h, admin.jar, "POST", followers, { userId: member.userId }));
     expect([added.status, repeated.status]).toEqual([200, 200]);
     expect(added.data.followers.filter(f => f.userId === member.userId)).toHaveLength(1);
+    const listed = await api<{ followers: { userId: string }[] }>(h, admin.jar, "GET", followers);
+    expect(listed.status).toBe(200);
+    expect(listed.data.followers.filter(f => f.userId === member.userId)).toHaveLength(1);
     const [removed, duplicate] = await raceOneEvent(h.db, "task.followers.updated", () =>
       api<TaskFollowerMutationResponse>(h, admin.jar, "DELETE", followers + "/" + member.userId));
     expect([removed.status, duplicate.status]).toEqual([200, 200]);

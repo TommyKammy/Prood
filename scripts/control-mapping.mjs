@@ -99,7 +99,9 @@ export function caseIndex() {
   const byRoute = new Map();
   function add(key, code, db, file, title) {
     if (code !== 403 && code !== 404 && (code < 200 || code >= 300)) return;
-    const id = JSON.stringify([file, title.replace(" (" + db + ") > ", " (DB) > ")]);
+    const normalized = title.replace(" (" + db + ") > ", " (DB) > ")
+      .replace(" [" + db + "] > ", " [DB] > ");
+    const id = JSON.stringify([file, normalized]);
     if (!byRoute.has(key)) byRoute.set(key, new Map());
     const cases = byRoute.get(key);
     if (!cases.has(id)) cases.set(id, { file });

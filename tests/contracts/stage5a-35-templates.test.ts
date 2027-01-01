@@ -670,6 +670,10 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     );
     expect(ptCreate.status).toBe(201);
     const pt = ptCreate.data.template;
+    const listedProjects = await api<{ templates: { id: string }[] }>(
+      h, admin.jar, "GET", `/api/v1/workspaces/${wsId}/project-templates`);
+    expect(listedProjects.status).toBe(200);
+    expect(listedProjects.data.templates.map(template => template.id)).toContain(pt.id);
     expect(pt.payload.kind).toBe("general");
     expect(pt.payload.sections.map((s) => s.name)).toContain("Design");
     expect(pt.payload.tasks).toHaveLength(1);

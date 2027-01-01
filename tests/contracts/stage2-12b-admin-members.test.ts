@@ -928,6 +928,12 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         },
       );
       expect(memberInvitation.status).toBe(201);
+      const listedInvitations = await server.webJson<{ invitations: { id: string }[] }>(
+        `/api/v1/workspaces/${workspaceId}/invitations`, adminJar, { method: "GET" });
+      expect(listedInvitations.status).toBe(200);
+      expect(listedInvitations.data.invitations.map(invitation => invitation.id))
+        .toContain(memberInvitation.data.invitation.id);
+      expect(JSON.stringify(listedInvitations.data)).not.toContain(memberInvitation.data.token);
       const acceptInput = {
         token: memberInvitation.data.token,
         displayName: "Workspace Member",
