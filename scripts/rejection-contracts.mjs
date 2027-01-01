@@ -107,4 +107,12 @@ export const cohorts = {
     ["POST /api/v1/projects/:projectId/custom-fields/:fieldId/restore", "project.custom_field.restore", 403],
     ["PUT /api/v1/projects/:projectId/custom-fields/reorder", "project.custom_field.reorder", 403],
   ],
+  "5N-11": [
+    ["POST /api/v1/workspaces/:workspaceId/members", "workspace.member.add.denied", 403],
+    ["POST /api/v1/workspaces/:workspaceId/invitations", "workspace.invitation.create.denied", 403],
+    ["PATCH /api/v1/workspaces/:workspaceId/members/:userId", "workspace.member.role_update.denied", 403],
+    ["DELETE /api/v1/workspaces/:workspaceId/members/:userId", "workspace.member.remove.denied", 403],
+    ["PUT /api/v1/tasks/:taskRef/timeline/bookmark", "task.timeline.bookmark.update.denied", 403],
+    ["MCP purge_trash_item", "task.purge.denied", 403],
+  ],
 };

@@ -373,11 +373,19 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     await verifyEmptyBookmark();
     expect((await request({ ...change, target: { ...target, parentEntryId: entryId } })).status).toBe(400);
     await verifyEmptyBookmark();
-    expect((await request({ ...change, accessVersion: "old" })).status).toBe(403);
-    await verifyEmptyBookmark();
-    expect((await request({ ...change, accessVersion: (await request(undefined, viewer.jar)).data.accessVersion },
-      viewer.jar)).status).toBe(403);
-    await verifyEmptyBookmark();
+    const viewerVersion = await request(undefined, viewer.jar);
+    expect(viewerVersion.status).toBe(200);
+    for (const [user, accessVersion, reason_code] of [
+      [member, "old", "ACCESS_VERSION_MISMATCH"],
+      [viewer, viewerVersion.data.accessVersion, "FORBIDDEN"],
+    ] as const) {
+      const verifyRejected = await guardRejectedWrite(harness.db, ["task_timeline_bookmarks", "task_comments"], {
+        workspace_id: workspaceId, actor_user_id: user.userId, channel: "web",
+        event_type: "task.timeline.bookmark.update.denied", target_id: taskId, reason_code,
+      });
+      expect((await request({ ...change, accessVersion }, user.jar)).status).toBe(403);
+      await verifyRejected();
+    }
     expect((await request(change, member.jar, other)).status).toBe(409);
     await verifyEmptyBookmark();
     const [first, independent] = await Promise.all([request(change),

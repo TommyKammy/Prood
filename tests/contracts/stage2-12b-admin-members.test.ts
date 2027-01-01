@@ -1112,10 +1112,21 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       expect(allowedMe.status).toBe(200);
       const allowedUserId = allowedMe.data.user.id;
-      const verifyMemberAdd = await guardRejectedWrite(db, membershipTargets);
+      const verifyMemberAdd = await guardRejectedWrite(db, membershipTargets, {
+        workspace_id: workspaceId, channel: "web", actor_user_id: invitedMe.data.user.id,
+        event_type: "workspace.member.add.denied", target_id: allowedUserId, reason_code: "FORBIDDEN",
+      });
       expect((await server.webJson(`/api/v1/workspaces/${workspaceId}/members`, invitedSignUp.jar,
         { method: "POST", json: { userId: allowedUserId, role: "member" } })).status).toBe(403);
       await verifyMemberAdd();
+      const emailOnly = "not-a-member@example.com";
+      const verifyEmailAdd = await guardRejectedWrite(db, membershipTargets, {
+        workspace_id: workspaceId, channel: "web", actor_user_id: invitedMe.data.user.id,
+        event_type: "workspace.member.add.denied", target_id: workspaceId, reason_code: "FORBIDDEN",
+      });
+      expect((await server.webJson(`/api/v1/workspaces/${workspaceId}/members`, invitedSignUp.jar,
+        { method: "POST", json: { email: emailOnly, role: "member" } })).status).toBe(403);
+      await verifyEmailAdd();
       // Workspace member roles: add, promote, demote, then protect the last admin.
       const addedMember = await server.webJson<WorkspaceMemberResponse>(
         `/api/v1/workspaces/${workspaceId}/members`,
@@ -1161,12 +1172,17 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
 
       // The same principal loses invitation rights immediately after demotion.
       const current = demoted.data.member.membershipVersion!;
-      for (const [path, options] of [
-        [invitations, inviteBody],
-        [memberPath, { method: "PATCH", json: { expectedMembershipVersion: current, role: "viewer" } }],
-        [memberPath + "?expectedMembershipVersion=" + encodeURIComponent(current), { method: "DELETE" }],
+      for (const [path, options, event_type, target_id] of [
+        [invitations, inviteBody, "workspace.invitation.create.denied", workspaceId],
+        [memberPath, { method: "PATCH", json: { expectedMembershipVersion: current, role: "viewer" } },
+          "workspace.member.role_update.denied", allowedUserId],
+        [memberPath + "?expectedMembershipVersion=" + encodeURIComponent(current), { method: "DELETE" },
+          "workspace.member.remove.denied", allowedUserId],
       ] as const) {
-        const verifyDenied = await guardRejectedWrite(db, membershipTargets);
+        const verifyDenied = await guardRejectedWrite(db, membershipTargets, {
+          workspace_id: workspaceId, channel: "web", actor_user_id: allowedUserId,
+          event_type, target_id, reason_code: "FORBIDDEN",
+        });
         expect((await server.webJson(path, allowedSignUp.jar, options)).status, path).toBe(403);
         await verifyDenied();
       }
@@ -1185,6 +1201,10 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
       );
       expect(lastAdminRemove.status).toBe(409);
       const deniedChanges = await db.uow.run(r => r.outbox.listAll());
+      const privateDenials = deniedChanges.filter(e =>
+        e.eventType === "workspace.member.add.denied" || e.eventType === "workspace.invitation.create.denied");
+      expect(JSON.stringify(privateDenials)).not.toContain(emailOnly);
+      expect(JSON.stringify(privateDenials)).not.toContain(inviteBody.json.email);
       for (const action of ["workspace.member.role_update", "workspace.member.remove"]) {
         expect(deniedChanges.filter(e => e.eventType === "workspace.member.updated" &&
           e.action === action && e.targetId === bootstrapBody.user.id && e.workspaceId === workspaceId))

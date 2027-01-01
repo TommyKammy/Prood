@@ -2456,7 +2456,10 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const viewer = await signUpUser(h.app, "trash-viewer@example.com", "Trash Viewer");
     await addWorkspaceMember(h, ws, viewer.userId, "viewer");
     const asViewer = await createCollaborationCaller(h, viewer.userId, "trash-viewer@example.com", "Trash Viewer");
-    const verifyTrash = await guardRejectedWrite(h.db, approvalTargets);
+    const verifyTrash = await guardRejectedWrite(h.db, approvalTargets, {
+      workspace_id: ws, actor_user_id: viewer.userId, channel: "mcp",
+      event_type: "task.purge.denied", target_id: trashTask2.id, reason_code: "FORBIDDEN",
+    });
     const deniedPurge = await asViewer("purge_trash_item", {
       workspaceId: ws, itemType: "task", itemId: trashTask2.id,
     });
