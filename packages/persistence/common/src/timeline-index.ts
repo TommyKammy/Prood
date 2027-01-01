@@ -19,7 +19,8 @@ export async function indexTimelineEvents(db: Kysely<ProodDatabase>, events: Sou
   for (const event of events) {
     const { workspace_id, event_id, occurred_at, event_type } = event;
     if (
-      !workspace_id || event.outcome === "denied" ||
+      !workspace_id ||
+      (event_type === "task.custom_fields.update" && event.outcome === "denied") ||
       event_type.endsWith(".denied") ||
       [
         "inbox.created",
