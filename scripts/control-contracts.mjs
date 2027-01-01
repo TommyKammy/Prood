@@ -6,6 +6,10 @@ const mcp = "executes work, knowledge, custom-field, profile/OOO flows";
 const adminFlow = "runs the full bootstrap → workspace → invitations → roles";
 const stoppedWorker = "rechecks worker access on wait, resume and release replays after stop";
 export const contracts = [
+  ["MCP create_task_comment", "contracts/mcp-sdk-parity", mcp, []],
+  ["MCP create_note", "contracts/mcp-sdk-parity", mcp, []],
+  ["MCP create_custom_field", "contracts/mcp-sdk-parity", mcp, []],
+  ["MCP set_task_custom_fields", "contracts/mcp-sdk-parity", mcp, ["task.custom_fields.update"]],
   ["POST /api/webhooks/github/:webhookId", "contracts/stage5b-40-dev-flow", "enforces GitHub Webhook HMAC-SHA256", []],
   ["POST /api/worker/oauth/token", "contracts/phase37-b-ai-workers", "2/3: isolates HTTP audiences", []],
   ["PATCH /api/v1/admin/settings/signup-policy", "contracts/stage2-12b-admin-members", adminFlow, []],

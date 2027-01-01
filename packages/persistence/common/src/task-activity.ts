@@ -13,6 +13,8 @@ function projectActivity(row: OutboxEventTable): Activity | undefined {
   const { id, workspace_id, event_id, event_type, action, actor_user_id, target_type, target_id, occurred_at } = row;
   // The operation receipt is audit-only. The task mutation emits its own activity.
   if (event_type === "business_app.operation.succeeded") return;
+  // Denial events can share the action name without a .denied suffix.
+  if (row.outcome === "denied") return;
   if (!workspace_id || event_type.startsWith("note.") || event_type.endsWith(".denied") ||
       event_type === "inbox.created" || event_type === "inbox.updated" ||
       event_type === "task.purged") return;
