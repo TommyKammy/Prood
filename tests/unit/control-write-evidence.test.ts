@@ -1,8 +1,9 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 
-const { remainingWrites, reviewWrite } = await import(pathToFileURL(resolve("scripts/control-write-evidence.mjs")).href);
+const { remainingWrites, reviewWrite, phase15Writes } = await import(pathToFileURL(resolve("scripts/control-write-evidence.mjs")).href);
 
 it("keeps the two remaining cohorts disjoint after the priority replay review", () => {
   const rows = remainingWrites() as { key: string; comparison: string; category: string }[];
@@ -73,4 +74,14 @@ it("registers every reviewed 5N-9 denial with its exact event even without a .de
   });
   expect(checked).toHaveLength(8);
   expect(cohorts["5N-10"]).toEqual(expect.arrayContaining(checked));
+});
+
+it("keeps exactly the 59 write candidates identified in 5N-14", () => {
+  const keys = (phase15Writes() as { key: string }[]).map(row => row.key);
+  const reviewed = readFileSync("docs/issue199-5n14-writes.md", "utf8").split("\n")
+    .filter(line => /^\| `(POST|PATCH|PUT|DELETE|MCP) /.test(line))
+    .map(line => line.split("`")[1])
+    .filter(key => key !== "POST /api/v1/workspaces/:workspaceId/business-apps");
+  expect(new Set(keys).size).toBe(59);
+  expect(keys.sort()).toEqual(reviewed.sort());
 });

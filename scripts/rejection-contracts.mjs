@@ -127,4 +127,10 @@ export const cohorts = {
   "5N-13": [
     ["PATCH /api/v1/projects/:projectId/schedules/:jobId", "schedule.job.denied", 403],
   ],
+  "5N-15a": [
+    ["POST /api/v1/projects/:projectId/messages/:messageId/pin", "project.message.write.denied", 403],
+    ["DELETE /api/v1/projects/:projectId/messages/:messageId/reactions/:emoji", "project.message.write.denied", 403],
+    ["POST /api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions", "project.message.write.denied", 403],
+    ["DELETE /api/v1/projects/:projectId/messages/:messageId/replies/:replyId/reactions/:emoji", "project.message.write.denied", 403],
+  ],
 };

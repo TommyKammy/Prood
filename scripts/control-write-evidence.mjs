@@ -51,8 +51,16 @@ export function reviewWrite(row, calls) {
   return { group, common };
 }
 
-export function collectWrites(dir) {
-  const scope = remainingWrites();
+// Freeze the review cohort immediately after 5N-13, even as its cases are registered.
+// Business app registration already checks ACCESSKIT_DUAL_DENY behind HTTP 400.
+export function phase15Writes() {
+  const replay = new Set(replayChecks.map(c => c.key));
+  const phases = ["5C", "5E", "5F", "5N", "5N-10", "5N-11", "5N-12a", "5N-12b", "5N-13"];
+  return writeScope({ phases }).filter(row => !replay.has(row.key) &&
+    row.comparison !== "403/404あり" && row.key !== "POST /api/v1/workspaces/:workspaceId/business-apps");
+}
+
+export function collectWrites(dir, scope = remainingWrites()) {
   const calls = new Map(scope.map(r => [r.key, { sqlite: [], postgres: [] }]));
   const rows = readObservations(dir, (key, code, db, file, title) => {
     calls.get(key)?.[db].push({ code, file, title });
@@ -63,12 +71,17 @@ export function collectWrites(dir) {
   }));
 }
 
-export function renderWrites(rows) {
-  const lines = [
+export function renderWrites(rows, phase15 = false) {
+  const lines = phase15 ? [
+    "# Issue 199 第5N-15段階　59操作の両DB照合", "",
+    "[対象と判定](issue199-5n15-review.md)。区分は第5N-13終了時点。応答と比較は今回実行した試験のうち両DBで一致したもの。試験名は代表例。", "",
+  ] : [
     "# Issue 199 第5N-9段階　既存試験の照合表", "",
     "[判定方法と次の確認事項](issue199-5n9-review.md)。HTTP・MCPの同じ試験で両DBに共通する応答を記載。試験名は代表例。監査名はその試験例に対応する。", "",
   ];
-  for (const comparison of ["個別照合", "認証のみ"]) {
+  const groups = ["個別照合", "認証のみ"];
+  if (phase15) groups.push("他の拒否");
+  for (const comparison of groups) {
     const cohort = rows.filter(r => r.comparison === comparison);
     lines.push("## " + (comparison === "個別照合" ? "共通比較登録外" : comparison) + "（" + cohort.length + "操作）", "",
       "| 操作 | 両DBの応答 | 403・404の照合 | 監査名 | 他の無変更比較 | 試験例 |", "|---|---|---|---|---|---|");
@@ -91,6 +104,7 @@ export function renderWrites(rows) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!process.argv[2]) throw Error("Pass the paired trace directory");
-  const rows = collectWrites(process.argv[2]);
-  process.stdout.write(process.argv.includes("--json") ? JSON.stringify(rows, null, 2) + "\n" : renderWrites(rows));
+  const phase15 = process.argv.includes("--phase15");
+  const rows = collectWrites(process.argv[2], phase15 ? phase15Writes() : remainingWrites());
+  process.stdout.write(process.argv.includes("--json") ? JSON.stringify(rows, null, 2) + "\n" : renderWrites(rows, phase15));
 }

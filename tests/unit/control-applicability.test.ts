@@ -26,14 +26,14 @@ it("separates dedicated submission identifiers from ordinary retries and source 
 
 it("does not treat a scope test, session failure or unrelated rejection as business permission evidence", () => {
   expect(rows.filter(row => row.scopeTest)).toHaveLength(35);
-  expect(rows.filter(row => row.comparison === "認証のみ")).toHaveLength(35);
+  expect(rows.filter(row => row.comparison === "認証のみ")).toHaveLength(31);
   expect(rows.filter(row => row.comparison === "他の拒否").map(row => row.key).sort()).toEqual([
     "POST /api/v1/projects/:projectId/automation/:rule",
     "POST /api/v1/workspaces/:workspaceId/ai/search-assist",
     "POST /api/v1/workspaces/:workspaceId/business-apps",
   ]);
   expect(rows.filter(row => row.comparison === "個別照合")).toHaveLength(45);
-  expect(rows.filter(row => !row.audits.length)).toHaveLength(81);
+  expect(rows.filter(row => !row.audits.length)).toHaveLength(80);
 });
 
 it("requires both databases to compare the priority replay cases in their designated tests", async () => {

@@ -316,6 +316,11 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
       expect(rejected.status).toBe(status);
       await verifyPin();
     }
+    const verifyViewerPin = await guardMessageDenial(h, wsId, viewer.userId, prjId, "pin", "FORBIDDEN");
+    expect((await req(h.app, messages + "/" + msg2.id + "/pin", {
+      method: "POST", jar: viewer.jar, json: { expectedVersion: msg2.version, pinned: true },
+    })).status).toBe(403);
+    await verifyViewerPin();
     const pinRes = await req(h.app, `/api/v1/projects/${prjId}/messages/${msg2.id}/pin`, {
       method: "POST",
       jar: admin.jar,
@@ -398,6 +403,21 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
     };
     await react("", member.jar, "rocket");
     await react("/replies/" + reply1.id, admin.jar, "check");
+
+    // Use real reactions for both removals, and a different emoji for the attempted addition.
+    const replyReactions = "/replies/" + reply1.id + "/reactions";
+    for (const [operation, method, suffix] of [
+      ["reaction.remove", "DELETE", "/reactions/rocket"],
+      ["reply.reaction.add", "POST", replyReactions],
+      ["reply.reaction.remove", "DELETE", replyReactions + "/check"],
+    ] as const) {
+      const verify = await guardMessageDenial(h, wsId, viewer.userId, prjId, operation, "FORBIDDEN");
+      const response = await req(h.app, messages + "/" + msg1.id + suffix, {
+        method, jar: viewer.jar, ...(method === "POST" ? { json: { emoji: "rocket" } } : {}),
+      });
+      expect(response.status, operation).toBe(403);
+      await verify();
+    }
 
     // Detail includes replies + reactions
     const detail = (await (await req(h.app, `/api/v1/projects/${prjId}/messages/${msg1.id}`, { jar: admin.jar })).json()) as ProjectMessageDetailResponse;
