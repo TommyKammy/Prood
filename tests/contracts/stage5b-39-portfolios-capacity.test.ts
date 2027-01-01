@@ -575,6 +575,27 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(filtered.data.totals).toEqual(memberRollup.data.totals);
     expect(filtered.data.portfolio.projectIds).toEqual([wsPrj1.id]);
 
+    // #199 5S: compare the same mixed-visibility portfolio through both channels.
+    for (const [user, expected] of [[admin, full.data], [member, filtered.data]] as const) {
+      const session = await initMcpSession(h, user.userId);
+      const read = async <T>(name: string, args: Record<string, unknown>) => {
+        const result = await callMcp(h.app, session.subject, session.sessionId, "tools/call",
+          { name, arguments: { workspaceId: wsId, ...args } });
+        expect(result.status).toBe(200);
+        return unwrapMcpTextJson<T>(result.body);
+      };
+      const listed = await read<PortfolioListResponse>("list_portfolios", {});
+      expect(listed.portfolios.find(p => p.id === ptf.id)?.projectIds).toEqual(expected.portfolio.projectIds);
+      const args = { portfolioId: ptf.id, asOfDate: expected.asOfDate };
+      const rollup = await read<PortfolioRollupResponse>("get_portfolio_rollup", args);
+      expect(rollup.totals).toEqual(expected.totals);
+      expect(rollup.projects.map(p => p.projectId)).toEqual(expected.projects.map(p => p.projectId));
+      const workload = await read<WorkspaceWorkloadResponse>("get_workspace_workload", args);
+      expect(workload.projectCount).toBe(expected.totals.projectCount);
+      expect(workload.totalOpenTasks).toBe(expected.totals.openTasks);
+      if (user === member) expect(JSON.stringify([listed, rollup, workload])).not.toContain(privatePrj.id);
+    }
+
     // Member updates portfolio projects -> adds Public B (replacing Public A), MUST preserve Admin's hidden privatePrj!
     const portfolioPath = `/api/v1/workspaces/${wsId}/portfolios/${ptf.id}`;
     for (const [event_type, method, suffix, body] of [

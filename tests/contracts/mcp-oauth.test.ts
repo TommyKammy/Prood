@@ -428,7 +428,58 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
     const alias = await fetch(metadata + "/api/auth");
     expect(canonical.status).toBe(200);
     expect(alias.status).toBe(200);
-    expect(await alias.json()).toEqual(await canonical.json());
+    const discovery = await canonical.json();
+    expect(Object.keys(discovery).sort()).toEqual([
+      "acr_values_supported",
+      "authorization_endpoint",
+      "authorization_response_iss_parameter_supported",
+      "backchannel_logout_session_supported",
+      "backchannel_logout_supported",
+      "claims_parameter_supported",
+      "claims_supported",
+      "code_challenge_methods_supported",
+      "dpop_signing_alg_values_supported",
+      "end_session_endpoint",
+      "grant_types_supported",
+      "id_token_signing_alg_values_supported",
+      "introspection_endpoint",
+      "introspection_endpoint_auth_methods_supported",
+      "introspection_endpoint_auth_signing_alg_values_supported",
+      "issuer",
+      "jwks_uri",
+      "prompt_values_supported",
+      "registration_endpoint",
+      "request_parameter_supported",
+      "request_uri_parameter_supported",
+      "response_modes_supported",
+      "response_types_supported",
+      "revocation_endpoint",
+      "revocation_endpoint_auth_methods_supported",
+      "revocation_endpoint_auth_signing_alg_values_supported",
+      "scopes_supported",
+      "subject_types_supported",
+      "token_endpoint",
+      "token_endpoint_auth_methods_supported",
+      "token_endpoint_auth_signing_alg_values_supported",
+      "userinfo_endpoint",
+    ]);
+    expect(discovery).toMatchObject({
+      issuer: server.baseURL + "/api/auth",
+      authorization_endpoint: server.baseURL + "/api/auth/oauth2/authorize",
+      code_challenge_methods_supported: expect.arrayContaining(["S256"]),
+    });
+    const resource = server.baseURL + "/.well-known/oauth-protected-resource";
+    for (const path of [resource, resource + "/mcp"]) {
+      const response = await fetch(path);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        resource: server.mcpResource,
+        authorization_servers: [discovery.issuer],
+        scopes_supported: expect.arrayContaining(["prood:read", "prood:write"]),
+        bearer_methods_supported: ["header"],
+      });
+    }
+    expect(await alias.json()).toEqual(discovery);
 
     // Unauthenticated /mcp call must return 401 + RFC 9728 resource_metadata
     const unauthMcpRes = await fetch(server.mcpResource, {

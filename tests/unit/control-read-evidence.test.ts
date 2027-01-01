@@ -56,3 +56,23 @@ it("keeps each 5R condition tied to one case with all required responses", async
   })))).toThrow("Missing or ambiguous evidence");
   expect(() => renderListReview((key: string) => [...sample(key), ...sample(key)])).toThrow("Missing or ambiguous evidence");
 });
+
+it("assigns each read to one phase and keeps the public exception set explicit", async () => {
+  const { phaseMap, publicCases, followUp } = await import(pathToFileURL(resolve("scripts/control-read-acceptance.mjs")).href);
+  const phases = phaseMap() as Map<string, string>;
+  expect([...phases.keys()].sort()).toEqual(rows.map(row => row.key).sort());
+  expect(["5O", "5P", "5Q", "5R", "5S"].map(phase =>
+    [...phases.values()].filter(value => value === phase).length)).toEqual([15, 26, 31, 77, 9]);
+  expect([...publicCases.keys()].sort()).toEqual(rows.filter(r => r.group === "公開範囲").map(r => r.key).sort());
+  for (const key of followUp.keys()) expect(phases.get(key)).toBe("5R");
+});
+
+it("requires paired success in the designated response test, even if another test reads the same path", async () => {
+  const { requireSuccess } = await import(pathToFileURL(resolve("scripts/control-read-acceptance.mjs")).href);
+  const check = (codes: number[]) => requireSuccess("GET /healthz", [
+    { file: "tests/contracts/public.test.ts", name: "suite > response fields", codes },
+    { file: "tests/contracts/other.test.ts", name: "response fields", codes: [200] },
+  ], "public", "response fields");
+  expect(() => check([403])).toThrow("Missing or ambiguous paired read");
+  expect(() => check([200])).not.toThrow();
+});

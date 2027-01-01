@@ -1,4 +1,5 @@
 // #199 5Q. Exclude the four cases already individually reviewed in 5O.
+import { pathToFileURL } from "node:url";
 import { readScope, collectReads } from "./control-read-evidence.mjs";
 import { readObservations } from "./control-traces.mjs";
 
@@ -54,16 +55,24 @@ const done = new Set([ws + "inbox", ws + "inbox/:inboxItemId", ws + "inbox/unrea
 const scope = readScope().filter(r => ["本人限定", "対象秘匿"].includes(r.group) && !done.has(r.key));
 const keys = new Set(checks.map(c => c.key));
 if (scope.length !== keys.size || scope.some(r => !keys.has(r.key))) throw Error("5Q inventory drift");
-const { record, paired } = collectReads();
-readObservations(process.argv[2], record);
-const lines = checks.map(({ key, suite, prefix, codes, condition }) => {
-  const file = "tests/contracts/" + suite + ".test.ts";
-  const cases = paired(key).filter(c => c.file === file && c.name.split(" > ").at(-1).startsWith(prefix));
-  if (cases.length !== 1 || !codes.every(code => cases[0].codes.includes(code)))
-    throw Error("Missing or ambiguous evidence: " + key + " " + prefix);
-  return `| \`${key}\` | ${condition} | [${prefix}](../${file}) | ${codes.join(", ")} |`;
-});
-console.log("# #199 第5Q段階 本人限定・対象秘匿の読取\n");
-console.log(`${keys.size}操作・${lines.length}条件。[判定方法](issue199-5q-review.md)\n`);
-console.log("| 操作 | 試験本文の確認点 | 試験名の先頭 | 両DBの照合対象 |\n|---|---|---|---|");
-console.log(lines.join("\n"));
+export const personalKeys = keys;
+
+export function verifyCases(paired) {
+  return checks.map(({ key, suite, prefix, codes, condition }) => {
+    const file = "tests/contracts/" + suite + ".test.ts";
+    const cases = paired(key).filter(c => c.file === file && c.name.split(" > ").at(-1).startsWith(prefix));
+    if (cases.length !== 1 || !codes.every(code => cases[0].codes.includes(code)))
+      throw Error("Missing or ambiguous evidence: " + key + " " + prefix);
+    return `| \`${key}\` | ${condition} | [${prefix}](../${file}) | ${codes.join(", ")} |`;
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { record, paired } = collectReads();
+  readObservations(process.argv[2], record);
+  const lines = verifyCases(paired);
+  console.log("# #199 第5Q段階 本人限定・対象秘匿の読取\n");
+  console.log(`${keys.size}操作・${lines.length}条件。[判定方法](issue199-5q-review.md)\n`);
+  console.log("| 操作 | 試験本文の確認点 | 試験名の先頭 | 両DBの照合対象 |\n|---|---|---|---|");
+  console.log(lines.join("\n"));
+}

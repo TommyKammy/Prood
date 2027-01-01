@@ -1,3 +1,4 @@
+import { CONTRACT_VERSION } from "@prood/contracts";
 import { fixtureWrite } from "../fixture-submission.js";
 import { deliverOne } from "../../apps/worker/src/task-notifications.js";
 import { checkIntegrationResponse } from "../integration-task-schema.js";
@@ -521,6 +522,40 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(await write(prod, "production")).toEqual({ status: 400 });
     expect(await change(dev, "https://crm.example", 3)).toMatchObject({ ok: true });
     expect(await read(prod)).toMatchObject({ ok: true, data: { sourceLinks: [{ url: "https://crm.example/course/local" }] } });
+  });
+
+  it("#199 5S limits anonymous health, profile, bootstrap and replay responses to public fields", async () => {
+    const h = await createHarness();
+    const read = async (path: string) => {
+      const response = await h.app.request("http://prood.test" + path);
+      expect(response.status, path).toBe(200);
+      if (!path.endsWith("health") && path !== "/healthz") {
+        expect(response.headers.get("cache-control"), path).toContain("no-store");
+      }
+      return response.json();
+    };
+    const health = { status: "ok", dbDriver: h.driver };
+    expect(await read("/healthz")).toEqual(health);
+    expect(await read("/api/v1/health")).toEqual({
+      ...health, contractVersion: CONTRACT_VERSION, locale: "en", timestamp: h.clock.now().toISOString(),
+    });
+    const window = await h.db.uow.run(repos => repos.idempotency!.replayWindow!());
+    if (!window) throw new Error("Expected a replay window");
+    for (const initialized of [false, true]) {
+      if (initialized) await signUpUser(h, "owner@example.com", "Owner", true);
+      expect(await read("/api/v1/bootstrap/status")).toEqual({ contractVersion: CONTRACT_VERSION, initialized });
+      expect(await read("/api/v1/auth/profile")).toEqual({
+        contractVersion: CONTRACT_VERSION, profile: "standalone", localPasswordLoginEnabled: true,
+        oidcLoginPath: null, breakGlassEnabled: false, bootstrapRequired: !initialized,
+      });
+      const policy = await read("/api/v1/replay-policy");
+      expect(policy).toEqual({
+        format: "p1", generation: window.generation, serverTimeMs: expect.any(Number),
+        legacyCutoverMs: window.legacyCutoverMs, integrationCutoverMs: window.integrationCutoverMs ?? null,
+        workerCutoverMs: window.workerCutoverMs ?? null,
+      });
+      expect(Number.isSafeInteger(policy.serverTimeMs)).toBe(true);
+    }
   });
 
   it("#199 5R compares scoped lists for the same private project over HTTP and MCP", async () => {
