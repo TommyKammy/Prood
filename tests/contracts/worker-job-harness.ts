@@ -49,6 +49,7 @@ export async function setup(
     repos.users.linkAuthIdentity({ ...identity, userId: adminId, createdAt: clock.now().toISOString() }),
   );
   const origin = "https://prood.test";
+  let sessionRevocations = 0;
   const app = createApp({
     ...features,
     dbHealth: db,
@@ -76,7 +77,7 @@ export async function setup(
             }
           : null;
       },
-      async revokeUserSessions() {},
+      async revokeUserSessions() { sessionRevocations++; },
     },
   });
   const admin = (path: string, body: object) =>
@@ -130,6 +131,7 @@ export async function setup(
     sql.selectFrom("worker_assignments").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
   return {
     ...h,
+    sessionRevocations: () => sessionRevocations,
     pilotCredential: pilot ? issued.credential : undefined,
     app,
     origin,

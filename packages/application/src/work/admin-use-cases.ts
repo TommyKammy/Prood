@@ -2296,6 +2296,11 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           actorUser.id,
         );
         if (!actorMembership || actorMembership.role !== "admin") {
+          if (actorMembership) await appendOutbox(repos, {
+            workspaceId, projectId: null, actor,
+            eventType: "workspace.invitation.revoke.denied", action: "workspace.invitation.revoke", outcome: "denied",
+            targetType: "workspace", targetId: workspaceId, reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const invitation =
@@ -3954,30 +3959,26 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             targetUserId,
           );
         const actorIsInstanceAdmin = actorUser.isInstanceAdmin;
-        if (!actorIsInstanceAdmin) {
-          if (
-            !actorWorkspaceMembership ||
-            actorWorkspaceMembership.role !== "admin"
-          ) {
-            return {
-              ok: false as const,
-              failure: fail<UpdateUserDisabledResponse>(
-                403,
-                "FORBIDDEN",
-                "error.forbidden",
-              ),
-            };
+        if (!actorIsInstanceAdmin && (
+          actorWorkspaceMembership?.role !== "admin" ||
+          !targetWorkspaceMembership || targetUser.isInstanceAdmin
+        )) {
+          if (actorWorkspaceMembership) {
+            await appendOutbox(repos, {
+              workspaceId, projectId: null, actor,
+              eventType: disabled ? "user.disable.denied" : "user.enable.denied",
+              action: disabled ? "user.disable" : "user.enable", outcome: "denied",
+              targetType: "workspace", targetId: workspaceId, reasonCode: "FORBIDDEN", payload: {},
+            });
           }
-          if (!targetWorkspaceMembership || targetUser.isInstanceAdmin) {
-            return {
-              ok: false as const,
-              failure: fail<UpdateUserDisabledResponse>(
-                403,
-                "FORBIDDEN",
-                "error.forbidden",
-              ),
-            };
-          }
+          return {
+            ok: false as const,
+            failure: fail<UpdateUserDisabledResponse>(
+              403,
+              "FORBIDDEN",
+              "error.forbidden",
+            ),
+          };
         }
         if (disabled && actor.userId === targetUserId) {
           return {

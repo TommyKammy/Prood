@@ -105,8 +105,8 @@ it("checks signed-in HTTP denials against existing workspace resources", async (
 }, 60000);
 
 it("checks member HTTP denial receipts independently of nonmember responses", async () => {
-  const { f, ws, userId, createdAt, send, seed } = await permissionsFixture();
-  const { workspaceId, project, sql } = f;
+  const { f, ws, pr, task, t, userId, createdAt, send, seed, id, tpl, lib } = await permissionsFixture();
+  const { workspaceId, project, sql, salesId, adminId } = f;
   await f.db.uow.run(repos => repos.memberships.create({
     id: f.idGenerator.next("mbr"), workspaceId, userId, role: "viewer", createdAt,
   }));
@@ -122,4 +122,35 @@ it("checks member HTTP denial receipts independently of nonmember responses", as
   });
   expect(response.status).toBe(403);
   await verify();
+
+  const denied: [string, string, string, string, object?][] = [
+    ["workspace.invitation.revoke", workspaceId, "DELETE", ws + "/invitations/" + await id("workspace_invitations")],
+    ["user.disable", workspaceId, "POST", ws + "/members/" + salesId + "/disable"],
+    ["task.follower.remove", task.id, "DELETE", t + "/followers/" + adminId],
+    ["task.reaction.remove", task.id, "DELETE", t + "/reactions/thumbs_up"],
+    ["task.comment.reaction.add", task.id, "POST", t + "/comments/" + await id("task_comments") + "/reactions", { emoji: "thumbs_up" }],
+    ["task.follower.add", task.id, "POST", t + "/followers", { userId: salesId }],
+    ["project.overview.update", project.id, "PUT", pr + "/overview", { expectedRevision: 0, startDate: null, dueDate: null, goals: [], resources: [], successCriteria: [] }],
+    ["project_template.delete", workspaceId, "DELETE", tpl, { expectedVersion: 1 }],
+    ["workspace.custom_field.delete", workspaceId, "DELETE", lib + "?expectedVersion=1"],
+    ["project_template.update", workspaceId, "PATCH", tpl, { name: "Changed", expectedVersion: 1 }],
+    ["workspace.custom_field.update", workspaceId, "PATCH", lib, { name: "Changed", expectedVersion: 1 }],
+    ["workspace.custom_field.create", workspaceId, "POST", ws + "/custom-fields", { name: "Time", fieldType: "number" }],
+    ["user.enable", workspaceId, "POST", ws + "/members/" + salesId + "/enable"],
+  ];
+  for (const [action, target, method, path, body] of denied) {
+    if (action === "user.enable") await seed(ws + "/members/" + salesId + "/disable", {});
+    const revocations = f.sessionRevocations();
+    const check = await guardRejectedWrite(f.db, [
+      ...fieldTargets, "users", "workspace_invitations", "workspace_memberships", "project_memberships",
+      "projects", "project_overviews", "project_templates", "project_template_versions",
+      "task_comments", "task_reactions", "task_comment_reactions", "approval_delegations",
+    ], {
+      workspace_id: workspaceId, actor_user_id: userId, channel: "web", target_id: target,
+      event_type: action + ".denied", reason_code: "FORBIDDEN",
+    }, action);
+    expect((await send(method, path, body)).status, action).toBe(403);
+    expect(f.sessionRevocations()).toBe(revocations);
+    await check();
+  }
 }, 60000);

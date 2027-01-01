@@ -1120,9 +1120,16 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
         if (!readAuthz.allowed) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
-        if (!canManageProject(ctx.role)) {
+        const denyOverview = async (dual: boolean) => {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId, projectId, actor,
+            eventType: "project.overview.update.denied", action: "project.overview.update",
+            outcome: "denied", targetType: "project", targetId: projectId,
+            reasonCode: dual ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
-        }
+        };
+        if (!canManageProject(ctx.role)) return denyOverview(false);
         const adminAuthz = await evaluateProjectAuthz(repos, actor, project, {
           resourceType: "project",
           resourceId: project.id,
@@ -1131,9 +1138,7 @@ export function createOverviewUseCases(runtime: WorkRuntime) {
           legacyAllowed: true,
           preloadedContext: ctx.preloadedContext,
         });
-        if (!adminAuthz.allowed) {
-          return fail(403, "FORBIDDEN", "error.forbidden");
-        }
+        if (!adminAuthz.allowed) return denyOverview(adminAuthz.deniedByDualEnforcement);
         if (project.archivedAt !== null) {
           return fail(409, "CONFLICT", "error.projectArchived");
         }

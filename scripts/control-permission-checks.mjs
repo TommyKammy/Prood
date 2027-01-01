@@ -115,6 +115,19 @@ const memberCases = [
   ["5N-17", "MCP apply_project_template", "project.create.denied"],
   ["5N-17", "MCP update_custom_field", "project.custom_field.update"],
   ["5N-17", "MCP upsert_user_capacity", "user_capacity.update"],
+  ["5N-18", "DELETE /api/v1/workspaces/:workspaceId/invitations/:invitationId", "workspace.invitation.revoke.denied"],
+  ["5N-18", "POST /api/v1/workspaces/:workspaceId/members/:userId/disable", "user.disable.denied"],
+  ["5N-18", "DELETE /api/v1/tasks/:taskRef/followers/:userId", "task.follower.remove.denied"],
+  ["5N-18", "DELETE /api/v1/tasks/:taskRef/reactions/:emoji", "task.reaction.remove.denied"],
+  ["5N-18", "POST /api/v1/tasks/:taskRef/comments/:commentId/reactions", "task.comment.reaction.add.denied"],
+  ["5N-18", "POST /api/v1/tasks/:taskRef/followers", "task.follower.add.denied"],
+  ["5N-18", "PUT /api/v1/projects/:projectId/overview", "project.overview.update.denied"],
+  ["5N-18", "DELETE /api/v1/project-templates/:templateId", "project_template.delete.denied"],
+  ["5N-18", "DELETE /api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId", "workspace.custom_field.delete.denied"],
+  ["5N-18", "PATCH /api/v1/project-templates/:templateId", "project_template.update.denied"],
+  ["5N-18", "PATCH /api/v1/workspaces/:workspaceId/custom-fields/:libraryFieldId", "workspace.custom_field.update.denied"],
+  ["5N-18", "POST /api/v1/workspaces/:workspaceId/custom-fields", "workspace.custom_field.create.denied"],
+  ["5N-18", "POST /api/v1/workspaces/:workspaceId/members/:userId/enable", "user.enable.denied"],
 ];
 for (const [phase, key, audit] of memberCases) {
   const prior = permissionChecks.find(c => c.key === key && c.audit === false);

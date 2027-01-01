@@ -895,6 +895,12 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
           legacyAllowed: canWriteProjectTasks(role),
         });
         if (!writeAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId, projectId: project.id, actor,
+            eventType: "task.follower.add.denied", action: "task.follower.add",
+            outcome: "denied", targetType: "task", targetId: task.id,
+            reasonCode: writeAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
@@ -915,6 +921,12 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
           "system",
         );
         if (!targetCanRead) {
+          await appendOutbox(repos, {
+            workspaceId: project.workspaceId, projectId: project.id, actor,
+            eventType: "task.follower.add.denied", action: "task.follower.add",
+            outcome: "denied", targetType: "task", targetId: task.id,
+            reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
@@ -987,6 +999,12 @@ export function createTaskFollowersUseCases(runtime: WorkRuntime) {
             legacyAllowed: canWriteProjectTasks(role),
           });
           if (!writeAuthz.allowed) {
+            await appendOutbox(repos, {
+              workspaceId: project.workspaceId, projectId: project.id, actor,
+              eventType: "task.follower.remove.denied", action: "task.follower.remove",
+              outcome: "denied", targetType: "task", targetId: task.id,
+              reasonCode: writeAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+            });
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
         }

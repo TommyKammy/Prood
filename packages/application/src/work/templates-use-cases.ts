@@ -2053,6 +2053,11 @@ export function createTemplateUseCases(
           actor.userId !== null &&
           existing.createdByUserId === actor.userId;
         if (wsMembership.role !== "admin" && !isCreatorEditor) {
+          await appendOutbox(repos, {
+            workspaceId: existing.workspaceId, projectId: null, actor,
+            eventType: "project_template.update.denied", action: "project_template.update", outcome: "denied",
+            targetType: "workspace", targetId: existing.workspaceId, reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         if (expectedVersion.value === undefined) {
@@ -2206,6 +2211,11 @@ export function createTemplateUseCases(
           actor.userId !== null &&
           existing.createdByUserId === actor.userId;
         if (wsMembership.role !== "admin" && !isCreatorEditor) {
+          await appendOutbox(repos, {
+            workspaceId: existing.workspaceId, projectId: null, actor,
+            eventType: "project_template.delete.denied", action: "project_template.delete", outcome: "denied",
+            targetType: "workspace", targetId: existing.workspaceId, reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         if (expectedVersion.value === undefined) {
