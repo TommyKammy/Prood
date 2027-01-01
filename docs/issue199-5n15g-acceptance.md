@@ -52,3 +52,5 @@ node scripts/control-write-evidence.mjs "$dir" --phase15 --json
 ```
 
 59操作全てで両DBに共通する2xxを観測。403・404に絞った後者の内訳は拒否イベント付き19、無変更38（専用監査3を含む）、個別確認2。最後の2操作は資格交換401と本人専用UI設定に該当する。別途、同一リビジョンで各DBの `pnpm test:controls` と `node scripts/control-assessment.mjs --paired` を実行した。判定は `needs-review`。次は拒否Outbox追加なし35操作のうち、まず403の13操作について必須監査の要否と所属内の役割差を照合する。
+
+35操作については[第5N-16の要件判定](issue199-5n16-audit.md)で所属外と所属内の条件を分けた。

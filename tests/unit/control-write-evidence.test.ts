@@ -126,3 +126,26 @@ it("accounts for all 59 reviewed writes without counting the self-only exception
   expect(registered.filter(c => c.audit === false && c.event !== "worker_audit")).toHaveLength(35);
   expect(new Set(permissions.map(c => c.key)).size).toBe(permissions.length);
 });
+
+it("keeps all 35 nonmember checks distinct from the member audit requirements", async () => {
+  const { permissionChecks } = await import(pathToFileURL(resolve("scripts/control-permission-checks.mjs")).href);
+  type Check = { phase: string; key: string; code: number; audit: string | false; event: string };
+  const cases = (permissionChecks as Check[]).filter(c =>
+    c.phase.startsWith("5N-15") && c.audit === false && c.event !== "worker_audit");
+  const rows = readFileSync("docs/issue199-5n16-audit.md", "utf8").split("\n")
+    .filter(line => line.startsWith("| `")).map(line => {
+      const [, , status, outside, inside, reason] = line.split("|").map(cell => cell.trim());
+      expect(outside).toBe("追加なし");
+      expect(reason).toBeTruthy();
+      const source = reason?.match(/\]\(\.\.\/(packages\/application\/src\/work\/[\w-]+\.ts)\)$/)?.[1];
+      expect(source).toBeDefined();
+      expect(readFileSync(source!, "utf8").length).toBeGreaterThan(0);
+      return { key: line.split("`")[1], code: Number(status), inside };
+    });
+  expect(rows).toHaveLength(35);
+  expect(rows.map(r => r.code + " " + r.key).sort()).toEqual(cases.map(c => c.code + " " + c.key).sort());
+  expect(rows.filter(r => r.code === 403)).toHaveLength(13);
+  for (const [kind, count] of Object.entries({ 追加: 13, 最小化: 3, 永続化: 1, 既存: 10, 対象外: 8 })) {
+    expect(rows.filter(r => r.inside === kind)).toHaveLength(count);
+  }
+});
