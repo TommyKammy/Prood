@@ -598,6 +598,12 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const [undo, again] = await raceOneEvent(h.db, "task.reaction.updated", () =>
       api<TaskReactionMutationResponse>(h, member.jar, "DELETE", base + "/reactions/rocket"));
     expect([undo.status, again.status]).toEqual([200, 200]);
+    const actions = (await h.db.uow.run(r => r.outbox.listAll())).filter(e => e.targetId === task.id);
+    for (const [actorUserId, reactionCount] of [[admin.userId, 1], [member.userId, 2]] as const) {
+      const byActor = actions.filter(e => e.actorUserId === actorUserId && e.outcome === "succeeded");
+      expect(byActor.filter(e => e.eventType === "task.followers.updated")).toHaveLength(2);
+      expect(byActor.filter(e => e.eventType === "task.reaction.updated")).toHaveLength(reactionCount);
+    }
     expect(undo.data).toMatchObject({ reacted: false, reactions: [{ emoji: "rocket", count: 1, reactedByMe: false }] });
   });
 
@@ -695,6 +701,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/tasks/${privateTask.id}/comments`,
     );
     expect(memberPrivateRead.status).toBe(404);
+    for (const route of ["activity", "timeline"]) {
+      expect((await api(h, member.jar, "GET", `/api/v1/tasks/${privateTask.id}/${route}`)).status).toBe(404);
+    }
     expect(memberPrivateRead.raw).not.toContain("CLASSIFIED_COLLAB_TASK");
 
     // Private mentions only resolve for explicit private-project members.
@@ -828,6 +837,8 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     for (const [eventType, actorUserId, targetId] of [
       ["task.comment.create.denied", viewer.userId, publicTask.id],
       ["task.comment.read.denied", member.userId, privateTask.id],
+      ["task.activity.read.denied", member.userId, privateTask.id],
+      ["task.timeline.read.denied", member.userId, privateTask.id],
       ["task.comment.update.denied", outsider.userId, publicTask.id],
       ["task.comment.delete.denied", outsider.userId, publicTask.id],
       ["task.timeline.submission.read.denied", member.userId, privateTask.id],
@@ -857,6 +868,15 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     });
     expect(del.status).toBe(200);
     expect(del.data.comment.deletedAt).not.toBeNull();
+    const commentEvents = await h.db.uow.run(r => r.outbox.listAll());
+    for (const [eventType, targetId, actorUserId] of [
+      ["task.comment.created", idem1.data.comment.id, admin.userId],
+      ["task.comment.updated", comment.id, admin.userId],
+      ["task.comment.deleted", memberCommentId, member.userId],
+    ] as const) {
+      expect(commentEvents.filter(e => e.eventType === eventType && e.targetId === targetId), eventType)
+        .toEqual([expect.objectContaining({ actorUserId, outcome: "succeeded" })]);
+    }
     const afterDelete = await api<TaskCommentListResponse>(
       h,
       admin.jar,
@@ -988,6 +1008,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws1}/inbox/${unreadItem!.id}/read`,
     );
     expect(markRead.status).toBe(200);
+    const inboxEvents = await h.db.uow.run(r => r.outbox.listAll());
+    for (const eventType of ["inbox.created", "inbox.updated"]) {
+      expect(inboxEvents.filter(e => e.eventType === eventType && e.targetId === unreadItem!.id), eventType)
+        .toEqual([expect.objectContaining({ outcome: "succeeded" })]);
+    }
 
     const memberUpdated = await memberSse.waitForFrame(
       (frame) => {
@@ -1189,6 +1214,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(taskPending.data.task.approvalStatus).toBe("pending");
 
     const approvalId = requested.data.approval.id;
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.approval.requested" && e.targetId === approvalId))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     const wrongTask = await createTask(h, admin.jar, project, { title: "Independent task" });
     const pending = await snapshot();
     const decidePath = `/api/v1/tasks/${task.id}/approvals/${approvalId}/decide`;

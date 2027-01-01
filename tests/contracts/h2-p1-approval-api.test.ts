@@ -400,6 +400,9 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
       replayed: body.replayed,
     });
 
+    expect((await app.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "approval.reassigned" && e.targetId === requestId))
+      .toEqual([expect.objectContaining({ actorUserId: admin, outcome: "succeeded" })]);
     const conflictRes = await authedFetch(app, admin, reassignPath, {
       method: "POST",
       headers: { "Idempotency-Key": "http-reassign-1" },
@@ -663,6 +666,11 @@ describe(`H2-P1 user-facing REST API contracts (${targetDb})`, () => {
       return await res.json() as RevokeApprovalDelegationResponse;
     }));
     expect(revokeBodies.map(b => b.replayed).sort()).toEqual([false, true]);
+    const delegationEvents = await app.db.uow.run(r => r.outbox.listAll());
+    for (const eventType of ["approval.delegation.created", "approval.delegation.revoked"]) {
+      expect(delegationEvents.filter(e => e.eventType === eventType && e.targetId === created.delegation.id))
+        .toEqual([expect.objectContaining({ outcome: "succeeded", actorUserId: app.scene.approver })]);
+    }
     for (const body of revokeBodies) expect(body).toEqual({
       contractVersion: 1,
       delegationId: created.delegation.id,

@@ -1032,6 +1032,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(activity).toHaveLength(race[0]!.status === 200 ? 4 : 2);
     expect(activity).toContainEqual({ event_type: "task.source.resolved", action: "task.source.resolved" });
     expect(activity).toContainEqual({ event_type: "task.source.deleted", action: "task.source.deleted" });
+    const sourceEvents = (await h.db.uow.run(r => r.outbox.listAll())).filter(e => e.targetId === id);
+    for (const eventType of ["task.source.resolved", "task.source.deleted"]) {
+      expect(sourceEvents).toContainEqual(expect.objectContaining({ eventType, outcome: "succeeded" }));
+    }
     const audit = await h.db.kysely.selectFrom("outbox_events").select("payload_json")
       .where("target_id", "=", id).where("event_type", "in", ["task.created", "task.source.deleted", "task.source.resolved"])
       .execute();

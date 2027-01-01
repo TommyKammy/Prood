@@ -891,6 +891,14 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
     });
     cleanups.push(async () => unsub());
 
+    const rejectedExecution = await workflowApprovals.executeOperation({
+      tenantId: wsId, actor: "external-principal", commandId: "not-a-member",
+      operationId: raceOp.id, expectedRecordVersion: task2.data.task.version,
+    });
+    expect(rejectedExecution).toMatchObject({ status: "rejected", reason: "forbidden" });
+    expect(await db.uow.run(r => r.outbox.listAll())).toContainEqual(expect.objectContaining({
+      eventType: "operation.execute.denied", targetId: raceOp.id, outcome: "denied", reasonCode: "FORBIDDEN",
+    }));
     const raceOutcomes = await Promise.all([
       workflowApprovals.executeOperation({
         tenantId: wsId,

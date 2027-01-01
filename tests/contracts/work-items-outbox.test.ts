@@ -1793,6 +1793,9 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       project: project.id, revision: args[5],
     };
     const beforeLookup = await db.uow.run((r) => r.outbox.listByWorkspace(workspace));
+    expect(beforeLookup).toContainEqual(expect.objectContaining({
+      eventType: "task.manual", targetId: task.id, actorUserId: owner.userId, outcome: "succeeded",
+    }));
     expect(await w.lookupBusinessReceipt(lookup)).toEqual({ status: "review" });
     expect(await w.lookupBusinessReceipt({ ...lookup, revision: 2 })).toEqual({ status: "conflict" });
     expect(await w.lookupBusinessReceipt({ ...lookup, run: "different" })).toEqual({ status: "conflict" });
@@ -1883,6 +1886,10 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     expect((await w.executeAutomation(...fresh, true)).status).toBe("review");
     expect((await w.executeAutomation(...fresh)).status).toBe("applied");
     const automationEvents = await events();
+    for (const [eventType, run] of [["automation.skipped", delayed[3]], ["automation.applied", fresh[3]]]) {
+      expect(automationEvents.filter(e => e.eventType === eventType && e.payload.run === run), eventType)
+        .toEqual([expect.objectContaining({ actorUserId: owner.userId, outcome: "succeeded" })]);
+    }
     expect(automationEvents).toContainEqual(expect.objectContaining({
       eventType: "automation.prepared", payload: expect.objectContaining({ rule: "legacy" }), outcome: "succeeded",
     }));

@@ -904,6 +904,9 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       },
     );
     expect(accepted.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.triage.decided" && e.targetId === tPending.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     expect(accepted.data.task.triageState).toBe("accepted");
     expect(accepted.data.task.statusId).toBe(progSt.id);
     expect(accepted.data.task.assigneeId).toBe(member.userId);
@@ -1212,6 +1215,9 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     });
     expect(replayRes.status).toBe(200);
     expect(((await replayRes.json()) as GithubWebhookReceiveResponse).replayed).toBe(true);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "github.webhook.processed" && e.targetId === dbWh!.id))
+      .toEqual([expect.objectContaining({ outcome: "succeeded" })]);
 
     // Same delivery_id + DIFFERENT payload -> 409 IDEMPOTENCY_CONFLICT
     const tamperedBody = JSON.stringify({

@@ -421,6 +421,8 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
 
     const metrics = await workerA.getMetrics();
     expect(metrics.email?.sent).toBe(4);
+    expect((await db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "notification.email.sent" && e.outcome === "succeeded")).toHaveLength(4);
     expect(metrics.email?.pending).toBe(0);
   });
 

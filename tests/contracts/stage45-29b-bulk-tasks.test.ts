@@ -897,6 +897,9 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
     expect(duplicate.data.operationId).toBe(deleted.data.operationId);
     expect([deleted.data.idempotentReplay, duplicate.data.idempotentReplay].sort()).toEqual([false, true]);
     expect(deleted.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.projectId === project.id && e.eventType === "task.bulk_deleted"))
+      .toEqual([expect.objectContaining({ actorUserId: owner.userId, outcome: "succeeded" })]);
     expect(deleted.data.affectedCount).toBe(2);
     expect((await remove()).data).toMatchObject({ idempotentReplay: true, operationId: deleted.data.operationId });
     const verifyReplay = await guardRejectedWrite(h.db, taskTargets);

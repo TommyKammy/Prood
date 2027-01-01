@@ -560,6 +560,7 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     const audits = await db.uow.run(repos => repos.outbox.listAll());
     for (const [eventType, actorUserId, targetId] of [
       ["workspace.settings.read.denied", admin2.userId, wks1],
+      ["workspace.settings.updated", admin1.userId, wks1],
       ["workspace.settings.update.denied", member1.userId, wks1],
       ["project.dev_enable.denied", member1.userId, platformProj.id],
       ["project.dev_settings.read.denied", admin2.userId, platformProj.id],

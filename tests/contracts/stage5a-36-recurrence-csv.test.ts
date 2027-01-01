@@ -534,6 +534,14 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
     );
     expect(completeA.status).toBe(200);
     const taskB = completeA.data.nextRecurringTask!;
+    const recurrenceEvents = await h.db.uow.run(r => r.outbox.listAll());
+    expect(recurrenceEvents).toContainEqual(expect.objectContaining({
+      eventType: "task_recurrence.denied", actorUserId: viewer.userId, targetId: taskA.id, outcome: "denied",
+    }));
+    for (const [eventType, count] of [["task_recurrence.upserted", 2], ["task_recurrence.triggered", 1]] as const) {
+      expect(recurrenceEvents.filter(e => e.eventType === eventType && e.actorUserId === admin.userId &&
+        e.targetId === put1.data.recurrence!.id && e.outcome === "succeeded"), eventType).toHaveLength(count);
+    }
     expect(taskB).toBeTruthy();
     expect(taskB.title).toBe("Standup Notes");
     expect(taskB.description).toBe("Prepare blockers");
@@ -963,6 +971,9 @@ describe("Stage 5A PR 36 Contracts: Task Recurrence & CSV Export/Import", () => 
       { downloadToken: s1.data.downloadToken },
     );
     expect(crossGen.status).toBe(403);
+    expect(await h.db.uow.run(r => r.outbox.listAll())).toContainEqual(expect.objectContaining({
+      eventType: "csv_export.denied", targetId: s1.data.exportJob.id, actorUserId: other.userId, outcome: "denied",
+    }));
 
     // Stage 2 Generate
     const generate = () => api<GenerateCsvExportResponse>(

@@ -850,6 +850,12 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(summaryData.proposal.savedNoteId).toBe(summaryData.createdNote?.id);
     expect(summaryData.execution.outcome).toBe("succeeded");
     expect(summaryData.execution.totalTokens).toBe(150);
+    const executionEvents = (await h.db.uow.run(r => r.outbox.listAll()))
+      .filter(e => e.payload.executionId === summaryData.execution.id && e.outcome === "succeeded");
+    for (const eventType of ["ai.execution.completed", "ai.execution.dispatch_authorized"]) {
+      expect(executionEvents.filter(e => e.eventType === eventType), eventType)
+        .toEqual([expect.objectContaining({ actorUserId: h.memberId })]);
+    }
     expect(summaryData.execution.estimatedCostMicros).toBe(1_500);
     expect(mockLlm.captured[0]?.authHeader).toBe(`Bearer ${secretKey}`);
 

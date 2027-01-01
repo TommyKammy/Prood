@@ -683,6 +683,9 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
     const removed = await raceOneEvent(h.db, "task.comment.reaction.updated", () =>
       h.req(h.adminJar, "DELETE", reactionPath + "/rocket?workspaceId=" + h.wsId));
     expect(removed.map(r => r.status)).toEqual([200, 200]);
+    const reactionsByComment = (await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.comment.reaction.updated" && e.targetId === commentId && e.outcome === "succeeded");
+    expect(reactionsByComment.map(e => e.action).sort()).toEqual(["task.comment.reaction.add", "task.comment.reaction.remove"]);
     const added = await raceOneEvent(h.db, "task.comment.reaction.updated", () =>
       h.req(h.adminJar, "POST", reactionPath + "?workspaceId=" + h.wsId, { emoji: "heart" }));
     expect(added.map(r => r.status)).toEqual([200, 200]);

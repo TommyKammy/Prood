@@ -548,6 +548,14 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
       { headers: { cookie: env.editorA.jar.toHeader() } },
     );
     expect(afterDelNote.status).toBe(404);
+    const noteEvents = await harness.db.uow.run(r => r.outbox.listAll());
+    for (const [eventType, actorUserId] of [
+      ["note.created", env.editorA.userId], ["note.updated", env.editorA.userId],
+      ["note.restored", env.memberB.userId], ["note.deleted", env.editorA.userId],
+    ] as const) {
+      expect(noteEvents.filter(e => e.eventType === eventType && e.targetId === created.id), eventType)
+        .toEqual([expect.objectContaining({ actorUserId, outcome: "succeeded" })]);
+    }
 
     // Note-owned attachment immediately returns 404 after note deletion!
     const afterDelAtt = await harness.app.request(`http://prood.test${att.url}`, {

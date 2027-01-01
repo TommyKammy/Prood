@@ -1035,6 +1035,9 @@ describe(`Stage 4 PR 23a — Draflow Phase 9–10 integration & v26 schema (${ta
     }
     expect((await postRule({ op: "preview_resume", revision: 2 })).status).toBe(200);
     expect(await ruleEvents()).toEqual(stopped);
+    expect((await postRule({ op: "resume", revision: 2 })).status).toBe(200);
+    expect((await ruleEvents()).filter(e => e.eventType === "automation.rule.resume"))
+      .toEqual([expect.objectContaining({ actorUserId: userSession.userId, outcome: "succeeded" })]);
 
     // 7. Verify v26 automation_* tables survive full encrypted backup/restore
     const key = {

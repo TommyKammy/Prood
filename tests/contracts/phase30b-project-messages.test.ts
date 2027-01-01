@@ -444,6 +444,27 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
       jar: admin.jar,
     });
     expect(delRes.status).toBe(200);
+    const messageAudit = (await h.db.uow.run(r => r.outbox.listAll()))
+      .filter(e => e.projectId === prjId && e.targetId === msg1.id);
+    for (const [eventType, actorUserId] of [
+      ["project.message.created", admin.userId], ["project.message.deleted", admin.userId],
+      ["project.message.reply.created", member.userId],
+    ] as const) {
+      const rows = messageAudit.filter(e => e.eventType === eventType);
+      expect(rows, eventType).toEqual([expect.objectContaining({ actorUserId, outcome: "succeeded" })]);
+      if (eventType === "project.message.reply.created") expect(rows[0]!.payload.replyId).toBe(reply1.id);
+    }
+    for (const eventType of ["project.message.reaction.added", "project.message.reaction.removed"]) {
+      const reactions = messageAudit.filter(e => e.eventType === eventType);
+      expect(reactions, eventType).toHaveLength(2);
+      for (const [actorUserId, emoji, replyId] of [
+        [member.userId, "rocket", undefined], [admin.userId, "check", reply1.id],
+      ] as const) {
+        const row = reactions.find(e => e.actorUserId === actorUserId);
+        expect(row).toMatchObject({ outcome: "succeeded", payload: { emoji, messageId: msg1.id } });
+        expect(row!.payload.replyId).toBe(replyId);
+      }
+    }
 
     const scrubbedRows = await h.db.kysely
       .selectFrom("inbox_items")

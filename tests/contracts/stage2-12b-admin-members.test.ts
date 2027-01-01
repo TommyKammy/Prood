@@ -1161,6 +1161,14 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         { method: "DELETE" },
       );
       expect(lastAdminRemove.status).toBe(409);
+      const deniedChanges = await db.uow.run(r => r.outbox.listAll());
+      for (const action of ["workspace.member.role_update", "workspace.member.remove"]) {
+        expect(deniedChanges.filter(e => e.eventType === "workspace.member.updated" &&
+          e.action === action && e.targetId === bootstrapBody.user.id && e.workspaceId === workspaceId))
+          .toEqual([expect.objectContaining({
+            outcome: "denied", actorUserId: bootstrapBody.user.id, reasonCode: "CONFLICT",
+          })]);
+      }
 
       const memberList = await server.webJson<WorkspaceMemberListResponse>(
         `/api/v1/workspaces/${workspaceId}/members`,
@@ -3022,6 +3030,9 @@ describe(`Stage 2 PR 12b admin, members & signup contracts (${targetDb})`, () =>
         { method: "DELETE" },
       );
       expect(removeProjMem.status).toBe(200);
+      expect((await db.uow.run(r => r.outbox.listAll())).filter(e =>
+        e.eventType === "project.member.updated" && e.projectId === privateProjId && e.outcome === "succeeded"))
+        .toHaveLength(2);
 
       const changeFrame = await sse.stream.waitForFrame(
         (f) =>

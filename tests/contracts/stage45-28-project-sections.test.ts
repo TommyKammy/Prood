@@ -927,6 +927,8 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
     ).toBe(404);
     const sectionEvents = await h.db.uow.run(r => r.outbox.listAll());
     for (const [eventType, actorUserId, targetId] of [
+      ["project.section.create.denied", viewer.userId, projectId],
+      ["project.section.delete.denied", viewer.userId, sec1],
       ["project.section.read.denied", outsider.userId, projectId],
       ["project.section.update.denied", viewer.userId, sec1],
       ["project.section.reorder.denied", viewer.userId, sec3],
@@ -1141,6 +1143,14 @@ describe(`Stage 4.5 PR 28 independent ProjectSection & atomic reorderTask contra
       { fallbackSectionId: sec3, expectedVersion: 2 },
     );
     expect(delWithFallback.status).toBe(200);
+    const sectionAudit = await h.db.uow.run(r => r.outbox.listAll());
+    for (const [eventType, targetId] of [
+      ["project.section.created", sec1], ["project.section.updated", sec1],
+      ["project.section.reordered", sec3], ["project.section.deleted", sec1],
+    ] as const) {
+      expect(sectionAudit.filter(e => e.eventType === eventType && e.targetId === targetId), eventType)
+        .toEqual([expect.objectContaining({ projectId, actorUserId: member.userId, outcome: "succeeded" })]);
+    }
     expect(delWithFallback.data).toEqual({
       contractVersion: 1,
       deletedSectionId: sec1,

@@ -597,6 +597,9 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     });
     expect(renamed.status).toBe(200);
     expect(renamed.data.field.name).toBe("Renamed library");
+    const removedLibrary = await reqJson(h.app, adminJar,
+      workspaceFields + "/" + libraryId + "?expectedVersion=" + renamed.data.field.version, { method: "DELETE" });
+    expect(removedLibrary.status).toBe(200);
     const workspaceId = ws.data.workspace.id;
     const member = await bootstrapAndSignUp(h, "member-fields@example.com", "Member");
     await h.db.uow.run(async repos => {
@@ -832,6 +835,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     const audits = await h.db.uow.run(repos => repos.outbox.listByWorkspace(workspaceId));
     for (const [eventType, targetId] of [
       ["workspace.custom_field.created", libraryId], ["workspace.custom_field.updated", libraryId],
+      ["workspace.custom_field.deleted", libraryId],
       ["project.custom_field.created", sevField.id], ["project.custom_field.updated", sevField.id],
       ["project.custom_field.reordered", projectId], ["project.custom_field.deleted", sevField.id],
       ["project.custom_field.restored", sevField.id],
