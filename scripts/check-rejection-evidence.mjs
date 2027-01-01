@@ -1,3 +1,4 @@
+import { missingReplays, replayChecks } from "./control-replay-checks.mjs";
 // Match reviewed contracts to successful request-scoped assertions on both DBs.
 import { contracts } from "./control-contracts.mjs";
 import { cohorts } from "./rejection-contracts.mjs";
@@ -39,5 +40,8 @@ const missingSuccess = successes.filter(check => {
   return !observed || !pairedSuccess(check, observed);
 });
 if (successes.length) summary.success = { checks: successes.length, missing: missingSuccess };
+const checkReplays = process.argv.includes("--replays");
+const missingReplay = checkReplays ? missingReplays(rows) : [];
+if (checkReplays) summary.replays = { checks: replayChecks.length, missing: missingReplay };
 console.log(JSON.stringify({ summary, ...process.argv.includes("--json") ? { checks } : { missing } }, null, 2));
-if (missing.length || missingSuccess.length) process.exitCode = 1;
+if (missing.length || missingSuccess.length || missingReplay.length) process.exitCode = 1;

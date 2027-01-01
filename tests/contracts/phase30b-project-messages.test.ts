@@ -1007,6 +1007,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
         json: { projectId: secretPrjId, expectedVersion: patchedTaskVer },
       })).status,
     ).toBe(200);
+    const verifyMoved = await guardRejectedWrite(h.db, [...messageTargets, "issue_key_counters"]);
     expect(
       (await req(h.app, `/api/v1/projects/${replayPrjId}/messages/${replayMsg.id}/convert-to-task`, {
         method: "POST",
@@ -1014,6 +1015,7 @@ describe("Phase 30 PR-B: Project Messages contract tests", () => {
         json: { expectedVersion: replayMsg.version, idempotencyKey: aliceIdemKey },
       })).status,
     ).toBe(404);
+    await verifyMoved();
 
     // Codex P2 #1: 101 messages with limit=100 preserves lookahead sentinel row and non-null nextCursor
     const bulkPrjRes = await req(h.app, `/api/v1/workspaces/${wsId}/projects`, {

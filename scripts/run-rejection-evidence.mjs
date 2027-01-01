@@ -1,3 +1,4 @@
+import { replayChecks } from "./control-replay-checks.mjs";
 // Run separately from V8 coverage so the trace hooks cannot change its denominator.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -10,7 +11,7 @@ import { sessionWrites } from "../tests/contracts/control-http-session.ts";
 
 if (!process.env.DATABASE_URL) throw Error("Set DATABASE_URL for isolated PostgreSQL tests");
 if (process.env.PROOD_RACE_PLAN) throw Error("Race instrumentation is not supported here");
-const plan = [...rejectionPlan(contracts, cohorts, sessionWrites), ...successPlan(contracts)];
+const plan = [...rejectionPlan(contracts, cohorts, sessionWrites), ...successPlan(contracts), ...replayChecks];
 const files = [...new Set(plan.map(c => "tests/" + c.file + ".test.ts"))];
 const vitest = createRequire(import.meta.url).resolve("vitest/vitest.mjs");
 mkdirSync("coverage", { recursive: true });
@@ -24,7 +25,7 @@ try {
       env: { ...process.env, PROOD_TEST_DB: db, PROOD_TRACE_DIR: dir, PROOD_TRACE_READS: "1" },
     });
   }
-  execFileSync(process.execPath, ["scripts/check-rejection-evidence.mjs", dir, "--success"], { stdio: "inherit" });
+  execFileSync(process.execPath, ["scripts/check-rejection-evidence.mjs", dir, "--success", "--replays"], { stdio: "inherit" });
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

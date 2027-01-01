@@ -35,3 +35,23 @@ it("does not treat a scope test, session failure or unrelated rejection as busin
   expect(rows.filter(row => row.comparison === "個別照合")).toHaveLength(108);
   expect(rows.filter(row => !row.audits.length)).toHaveLength(83);
 });
+
+it("requires both databases to compare the priority replay cases in their designated tests", async () => {
+  const { replayChecks, missingReplays } = await import(pathToFileURL(resolve("scripts/control-replay-checks.mjs")).href);
+  const checks = replayChecks as { key: string; file: string; title: string; code: number }[];
+  const priority = rows.filter(row => !row.retry.startsWith("再判定") && row.retry !== "元記録版" &&
+    row.comparison !== "403/404あり");
+  expect(checks).toHaveLength(23);
+  expect(checks.map(c => c.key).sort()).toEqual(priority.map(r => r.key).sort());
+  const records = new Map(checks.map(({ key, file, title, code }) => {
+    const status = (db: string) => ({ [code]: { comparisons: [{
+      file: "tests/" + file + ".test.ts", title: "suite (" + db + ") > " + title,
+    }] } });
+    return [key, { sqlite: status("sqlite"), postgres: status("postgres") }];
+  }));
+  expect(missingReplays(records)).toEqual([]);
+  const [first, second] = checks;
+  records.delete(first!.key);
+  records.get(second!.key)!.postgres[second!.code]!.comparisons[0]!.title = "unrelated";
+  expect(missingReplays(records)).toEqual([first, second]);
+});

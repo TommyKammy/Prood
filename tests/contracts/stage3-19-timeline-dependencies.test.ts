@@ -1,6 +1,6 @@
 import { fixtureWrite } from "../fixture-submission.js";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
-import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
+import { approvalTargets, guardRejectedWrite, mutationState, noteTargets, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createReplayKey } from "@prood/domain";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -999,6 +999,111 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     const invoke = (name: string, args: object) => callTool(sequence++, name, { ...args });
     return { h, admin, projId, wsId, post, invoke };
   }
+
+  it.each([
+    "create_note", "update_note", "restore_note_revision", "delete_note",
+    "create_task_comment", "request_task_approval", "create_project_section",
+    "apply_task_template", "create_task_dependency", "delete_task_dependency",
+  ])("rechecks membership on %s replay and preserves business state", async tool => {
+    const { h, admin, projId, wsId, post, invoke } = await appendFixture();
+    const project = { projectId: projId };
+    const task = async (title: string) => {
+      const created = await post(`projects/${projId}/tasks`, { title }, title);
+      expect(created.status).toBe(201);
+      return created.data.task as { id: string; version: number };
+    };
+    async function input() {
+      if (tool === "create_project_section") return { ...project, name: "Section" };
+      if (tool === "apply_task_template") {
+        const template = await post(`workspaces/${wsId}/task-templates`, { name: "Template", payload: { title: "Child" } });
+        expect(template.status).toBe(201);
+        return { ...project, templateId: (template.data.template as { id: string }).id };
+      }
+      if (tool.includes("note")) {
+        const body = { workspaceId: wsId, ...project, title: "Note" };
+        if (tool === "create_note") return body;
+        const note = await post(`workspaces/${wsId}/notes`, body, "original");
+        expect(note.status).toBe(201);
+        const noteId = (note.data.note as { id: string }).id;
+        if (tool === "delete_note") return { noteId, expectedVersion: 1 };
+        const edit = { noteId, expectedVersion: 1, title: "Edited" };
+        if (tool === "update_note") return edit;
+        expect((await invoke("update_note", { ...edit, idempotencyKey: "edit" })).isError).toBe(false);
+        const revisions = await invoke("list_note_revisions", { noteId });
+        const first = (revisions.payload.revisions as { id: string; version: number }[]).find(r => r.version === 1)!;
+        return { noteId, expectedVersion: 2, revisionId: first.id };
+      }
+      const { id: taskRef, version: expectedVersion } = await task("Source");
+      if (tool === "create_task_comment") return { taskRef, body: "Comment" };
+      if (tool === "request_task_approval") return { taskRef, approverUserId: admin.userId, note: "Review" };
+      const edge = { taskRef, expectedVersion, targetTaskId: (await task("Target")).id, type: "blocks" };
+      if (tool === "create_task_dependency") return edge;
+      const created = await invoke("create_task_dependency", { ...edge, idempotencyKey: "edge" });
+      expect(created.isError).toBe(false);
+      return { taskRef, expectedVersion, dependencyId: (created.payload.dependency as { id: string }).id };
+    }
+    const values = await input();
+    const args = { ...values, idempotencyKey: "review-" + tool };
+    const submit = () => invoke(tool, args);
+    const targets = [...approvalTargets, ...noteTargets, "workspace_memberships", "project_sections",
+      "task_comments", "task_templates", "issue_key_counters"] as const;
+    expect((await submit()).isError).toBe(false);
+    // The SDK records one disclosure for each successful response, including a replay.
+    const successes = () => h.db.kysely.selectFrom("outbox_events")
+      .select(["event_id", "event_type", "actor_user_id", "action", "channel", "reason_code"])
+      .where("outcome", "=", "succeeded").orderBy("event_id").execute();
+    const prior = await successes();
+    const ids = new Set(prior.map(e => e.event_id));
+    const initial = await mutationState(h.db, targets);
+    expect((await submit()).isError).toBe(false);
+    const after = await successes();
+    expect(after.filter(e => ids.has(e.event_id))).toEqual(prior);
+    expect(after.filter(e => !ids.has(e.event_id))).toEqual([{
+      event_id: expect.any(String), event_type: "mcp.disclosure.authorized", actor_user_id: admin.userId,
+      action: tool, channel: "mcp", reason_code: null,
+    }]);
+    const replayed = await mutationState(h.db, targets);
+    const { outbox_events: firstAudit, ...beforeEffects } = initial;
+    const { outbox_events: secondAudit, ...afterEffects } = replayed;
+    expect(secondAudit!.count).toBe(firstAudit!.count + 1);
+    expect(afterEffects).toEqual(beforeEffects);
+    const restore = "revisionId" in values && values.revisionId
+      ? () => post(`notes/${values.noteId}/revisions/${values.revisionId}/restore`,
+        { expectedVersion: values.expectedVersion }, args.idempotencyKey)
+      : undefined;
+    if (restore) {
+      // An exact replay only reads the current note. Losing write access alone
+      // still permits a receipt, but must not restore another revision.
+      await h.db.kysely.updateTable("workspace_memberships").set({ role: "viewer" })
+        .where("workspace_id", "=", wsId).where("user_id", "=", admin.userId).execute();
+      const beforeRead = await mutationState(h.db, targets);
+      const receipt = await restore();
+      expect(receipt.status).toBe(200);
+      expect(receipt.data).toMatchObject({ idempotentReplay: true, note: { id: "noteId" in values ? values.noteId : undefined } });
+      expect(await mutationState(h.db, targets)).toEqual(beforeRead);
+    }
+    const removed = await h.db.kysely.deleteFrom("workspace_memberships")
+      .where("workspace_id", "=", wsId).where("user_id", "=", admin.userId).executeTakeFirst();
+    expect(Number(removed.numDeletedRows)).toBe(1);
+    const event = tool === "create_project_section" ? "project.section.create.denied" :
+      tool === "create_task_comment" ? "task.comment.create.denied" :
+      tool === "request_task_approval" ? "task.approval.request.denied" : undefined;
+    const verify = await guardRejectedWrite(h.db, targets, event ? {
+      workspace_id: wsId, actor_user_id: admin.userId, channel: "mcp", event_type: event,
+      target_id: "taskRef" in values ? values.taskRef! : projId, reason_code: "FORBIDDEN",
+    } : undefined);
+    const denied = await submit();
+    expect(denied.isError).toBe(true);
+    expect(denied.payload.error).toMatchObject({ status: 404 });
+    await verify();
+    if (restore) {
+      const verifyHttp = await guardRejectedWrite(h.db, targets);
+      const response = await restore();
+      expect(response.status).toBe(404);
+      expect(response.data).not.toHaveProperty("note");
+      await verifyHttp();
+    }
+  });
 
   it("#196 shares versioned task keys across HTTP and MCP and rejects obsolete generations", async () => {
     const { h, admin, projId, post, invoke } = await appendFixture();

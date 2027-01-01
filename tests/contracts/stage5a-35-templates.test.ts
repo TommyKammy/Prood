@@ -1,5 +1,5 @@
 import { fixtureWrite } from "../fixture-submission.js";
-import { guardRejectedWrite } from "./rejected-write.js";
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -589,6 +589,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       },
     );
     expect(moveRes.status).toBe(200);
+    const verifyPrivateReplay = await guardRejectedWrite(h.db, [...taskTargets, "task_templates", "issue_key_counters"]);
     const replayAfterPrivateMove = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -597,6 +598,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       { idempotencyKey: "member-move-isolation" },
     );
     expect(replayAfterPrivateMove.status).toBe(404);
+    await verifyPrivateReplay();
   });
 
   it("snapshots projects (including Dev project inherited subtasks -> general template) and applies ProjectTemplate cleanly", async () => {

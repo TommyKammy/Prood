@@ -1147,7 +1147,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
         head: { ref: "feat/eng-1-webhook" },
       },
     });
-    const badSigRes = await h.app.request(`http://prood.test${webhook.webhookPath}`, {
+    const badSignature = () => h.app.request(`http://prood.test${webhook.webhookPath}`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -1157,7 +1157,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       },
       body: prOpenPayload,
     });
-    expect(badSigRes.status).toBe(401);
+    expect((await badSignature()).status).toBe(401);
     expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e => e.eventType === "github.webhook.signature_invalid"))
       .toEqual([expect.objectContaining({ targetId: dbWh!.id, outcome: "denied", reasonCode: "INVALID_SIGNATURE" })]);
 
@@ -1218,6 +1218,14 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
       e.eventType === "github.webhook.processed" && e.targetId === dbWh!.id))
       .toEqual([expect.objectContaining({ outcome: "succeeded" })]);
+
+    const verifySignature = await guardRejectedWrite(h.db, [...taskTargets, "github_webhook_deliveries",
+      "project_github_webhooks", "task_github_links"], {
+      workspace_id: ws.id, actor_user_id: null, channel: "api", target_id: dbWh!.id,
+      event_type: "github.webhook.signature_invalid", reason_code: "INVALID_SIGNATURE",
+    });
+    expect((await badSignature()).status).toBe(401);
+    await verifySignature();
 
     // Same delivery_id + DIFFERENT payload -> 409 IDEMPOTENCY_CONFLICT
     const tamperedBody = JSON.stringify({

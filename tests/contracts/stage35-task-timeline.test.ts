@@ -1,5 +1,5 @@
 import { fixtureWrite } from "../fixture-submission.js";
-import { guardRejectedWrite } from "./rejected-write.js";
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -550,7 +550,7 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
         : "";
 
     // Exact replay (with LF equivalent) returns 200 and the identical receipt.
-    const sub1Replay = await reqJson<TaskTimelineSubmissionResponse>(
+    const repeatSubmission = () => reqJson<TaskTimelineSubmissionResponse>(
       harness.app,
       `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
       {
@@ -563,6 +563,7 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
         },
       },
     );
+    const sub1Replay = await repeatSubmission();
     expect(sub1Replay.status).toBe(200);
     expect(sub1Replay.data.submission).toEqual(sub1.data.submission);
 
@@ -984,6 +985,12 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     expect(receiptAfterDemote.data.submission).toEqual(sub1.data.submission);
     expect((await summary()).data.summary.accessVersion).not.toBe(initialAccessVersion);
     await harness.db.uow.run(repos => repos.projects.deleteMembership(projectId as never, member.userId));
+    const verifySubmission = await guardRejectedWrite(harness.db, [...taskTargets, "task_comments",
+      "timeline_comment_submissions", "timeline_cursors"]);
+    const inaccessible = await repeatSubmission();
+    expect(inaccessible.status).toBe(404);
+    expect(inaccessible.data).not.toHaveProperty("submission");
+    await verifySubmission();
     for (const denied of [await summary(), await forward(activity.id)]) {
       expect([403, 404]).toContain(denied.status);
       expect(denied.features).toBeNull();
