@@ -68,11 +68,33 @@ async function deniedEvents(db: KyselyBackedDatabaseClient) {
     .where("outcome", "=", "denied").execute();
 }
 
+async function verifyMinimalReceipt(
+  db: KyselyBackedDatabaseClient, eventId: string, expected: Denial, minimalAction: string,
+) {
+  const receipt = await db.kysely.selectFrom("outbox_events")
+    .select(["action", "target_type", "project_id", "payload_json"])
+    .where("event_id", "=", eventId).executeTakeFirstOrThrow();
+  const workspaceOnly = expected.target_id === expected.workspace_id;
+  expect(receipt.action).toBe(minimalAction);
+  expect(receipt.target_type).toBe(workspaceOnly ? "workspace" : "task");
+  if (workspaceOnly) expect(receipt.project_id).toBeNull();
+  // Compare only a digest on failure, so assertion output cannot disclose the submitted body.
+  const allowed: Record<string, unknown> = {
+    schemaVersion: 1, actorUserId: expected.actor_user_id,
+    workspaceId: expected.workspace_id, projectId: receipt.project_id,
+  };
+  const payload = JSON.parse(receipt.payload_json);
+  expect(fingerprint([Object.entries(payload).sort()])).toEqual(fingerprint([
+    Object.entries(allowed).filter(([key]) => Object.hasOwn(payload, key)).sort(),
+  ]));
+}
+
 export async function guardRejectedWrite(
   db: KyselyBackedDatabaseClient,
   targets: readonly (keyof ProodDatabase)[],
   // null explicitly requires zero denial events. Omission only compares business effects.
   expected?: Denial | null,
+  minimalAction?: string,
 ) {
   const receipts = expected !== undefined ? await deniedEvents(db) : [];
   const ids = new Set(receipts.map(row => row.event_id));
@@ -85,9 +107,11 @@ export async function guardRejectedWrite(
     } else if (expected) {
       const after = await deniedEvents(db);
       expect(fingerprint(after.filter(row => ids.has(row.event_id)))).toEqual(prior);
-      expect(after.filter(row => !ids.has(row.event_id))).toEqual([{
+      const added = after.filter(row => !ids.has(row.event_id));
+      expect(added).toEqual([{
         ...expected, outcome: "denied", event_id: expect.any(String),
       }]);
+      if (minimalAction) await verifyMinimalReceipt(db, added[0]!.event_id, expected, minimalAction);
     }
   };
 }

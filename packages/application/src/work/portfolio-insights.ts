@@ -75,7 +75,7 @@ async function readQuarter(repos:TransactionRepositories, portfolio:PortfolioId,
   return { snapshot, stage, rows, latest:latest.revision };
 }
 
-export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveProjects,
+export function portfolioInsights({trackedUow,deps,appendOutbox}:WorkRuntime,resolve:ResolveProjects,
   userNames:(repos:TransactionRepositories,ids:readonly (UserId|null|undefined)[])=>Promise<Map<UserId,string>>) {
   return {
     async investmentSummary(actor:AuditActorContext,workspace:string,id:string,quarter:string):
@@ -251,8 +251,18 @@ export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveP
             if ((b.action!=="preview" && b.action!=="publish") || !validIds(b.readers,"usr",100) ||
                 b.readers.includes(user)) return invalid();
             const readers = b.readers as UserId[];
+            // Do not distinguish inaccessible projects from inaccessible recipients.
+            const denyPublication = async () => {
+              await appendOutbox(repos, {
+                workspaceId: wid, projectId: null, actor,
+                eventType: "portfolio.briefing.publish.denied", action: "portfolio.briefing.publish", outcome: "denied",
+                targetType: "workspace", targetId: wid,
+                reasonCode: "FORBIDDEN", payload: {},
+              });
+              return denied();
+            };
             if (b.mode==="audience") {
-              if (!prior || prior.withdrawn || !prior.sources.every(visible)) return denied();
+              if (!prior || prior.withdrawn || !prior.sources.every(visible)) return denyPublication();
               snapshot = {...prior,...meta,readers};
             } else if (b.mode==="content") {
               if (!validIds(b.projects,"prj",MAX_PROJECTS_PER_PORTFOLIO) || !isPlainObject(b.notes)) return invalid();
@@ -263,15 +273,15 @@ export function portfolioInsights({trackedUow,deps}:WorkRuntime,resolve:ResolveP
                   !(b.due===null || typeof b.due==="string" && isValidIsoDate(b.due)) ||
                   (decisions.trim() && (!b.owner || !b.due))) return invalid();
               const selected = b.projects as ProjectId[];
-              if (selected.some(id=>!allowed.has(id))) return denied();
+              if (selected.some(id=>!allowed.has(id))) return denyPublication();
               snapshot = {...meta,readers,notes:{changes,concerns,decisions},owner:b.owner as UserId|null,due:b.due,
                 sources:selected.map(latestSource)};
             } else return invalid();
             if (snapshot.owner!==null && snapshot.owner!==user && !readers.includes(snapshot.owner)) return invalid();
             for (const reader of readers) {
-              if (!await member(repos,wid,reader)) return denied();
+              if (!await member(repos,wid,reader)) return denyPublication();
               const accessible = await resolve(repos,{...actor,userId:reader},wid,{includeArchived:false});
-              if (snapshot.sources.some(s=>!accessible.has(s.project))) return denied();
+              if (snapshot.sources.some(s=>!accessible.has(s.project))) return denyPublication();
             }
             const pins = snapshot.sources.map(s=>({...s,name:projects.get(s.project)!.name}));
             if (b.action==="preview") {

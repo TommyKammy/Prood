@@ -436,7 +436,10 @@ describe(`Draflow R2-P2 Headless Rule Publication API (${targetDb})`, () => {
     const def = makeDecisionTable(ruleId, 1);
 
     for (const caller of [h.member, h.viewer, h.otherWsAdmin]) {
-      const verifyDeniedPublishPost = await guardRejectedWrite(h.db, ["published_rule_revisions"], null);
+      const verifyDeniedPublishPost = await guardRejectedWrite(h.db, ["published_rule_revisions"], caller === h.otherWsAdmin ? null : {
+        workspace_id: h.wsId, event_type: "rule.publish.denied", channel: "web",
+        actor_user_id: caller.userId, target_id: h.wsId, reason_code: "FORBIDDEN",
+      }, "rule.publish");
       const res = await h.postPublish(caller.cookie, h.wsId, {
         definition: def,
       });

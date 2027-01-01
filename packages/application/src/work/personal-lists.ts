@@ -59,7 +59,7 @@ function valid(kind: string, items: unknown[]) {
   }) && unique(items.map(item => (item as { name: string }).name));
 }
 
-export function personalListOperations({ trackedUow }: WorkRuntime) {
+export function personalListOperations({ trackedUow, appendOutbox }: WorkRuntime) {
   return {
     async personalLists(actor: AuditActorContext, workspace: string, change?: { body: unknown }): Promise<WorkUseCaseResult<PersonalListsResponse>> {
       const user = actor.userId;
@@ -81,6 +81,12 @@ export function personalListOperations({ trackedUow }: WorkRuntime) {
           return fail(400, "VALIDATION_ERROR", "error.validation");
         }
         if (body.kind === "pf-drafts" && membership.role === "viewer") {
+          await appendOutbox(repos, {
+            workspaceId: membership.workspaceId, projectId: null, actor,
+            eventType: "personal_list.save.denied", action: "personal_list.save", outcome: "denied",
+            targetType: "workspace", targetId: membership.workspaceId,
+            reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const saved = await repos.userUiPreferences.savePersonalList(workspace, user, body.kind, body.revision, body.items);

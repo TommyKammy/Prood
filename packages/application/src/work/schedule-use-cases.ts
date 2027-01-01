@@ -414,6 +414,19 @@ export function createScheduleUseCases(
     checkAuditBackpressure,
   } = runtime;
 
+  // Only the project is resolved at this point. Never log an unchecked job ID or config.
+  async function recordScheduleDenial(
+    repos: TransactionRepositories, actor: AuditActorContext, project: ProjectRecord,
+    action: "schedule.create" | "schedule.update" | "schedule.delete", dualDenied: boolean,
+  ) {
+    await appendOutbox(repos, {
+      workspaceId: project.workspaceId, projectId: project.id,
+      eventType: "schedule.job.denied", action, actor, outcome: "denied",
+      targetType: "project", targetId: project.id,
+      reasonCode: dualDenied ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+    });
+  }
+
   async function resolveWorkspaceTimezoneInTx(
     repos: TransactionRepositories,
     workspaceId: ProjectRecord["workspaceId"],
@@ -521,6 +534,7 @@ export function createScheduleUseCases(
           legacyAllowed: Boolean(actor.userId && canManageProject(role)),
         });
         if (!actor.userId || !adminAuthz.allowed) {
+          await recordScheduleDenial(repos, actor, project, "schedule.create", adminAuthz.deniedByDualEnforcement);
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const lockedProject = await repos.projects.findByIdForUpdate(projectId);
@@ -676,6 +690,7 @@ export function createScheduleUseCases(
           legacyAllowed: Boolean(actor.userId && canManageProject(role)),
         });
         if (!actor.userId || !adminAuthz.allowed) {
+          await recordScheduleDenial(repos, actor, project, "schedule.update", adminAuthz.deniedByDualEnforcement);
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const existing = await repos.schedules.findById(jobId);
@@ -882,6 +897,7 @@ export function createScheduleUseCases(
           legacyAllowed: Boolean(actor.userId && canManageProject(role)),
         });
         if (!actor.userId || !adminAuthz.allowed) {
+          await recordScheduleDenial(repos, actor, project, "schedule.delete", adminAuthz.deniedByDualEnforcement);
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const existing = await repos.schedules.findById(jobId);

@@ -756,9 +756,21 @@ export function createTemplateUseCases(
             },
           );
           if (!tplWriteAuthz.allowed) {
+            await appendOutbox(repos, {
+              workspaceId: workspaceId, projectId: null, actor,
+              eventType: "task_template.create.denied", action: "task_template.create", outcome: "denied",
+              targetType: "workspace", targetId: workspaceId,
+              reasonCode: tplWriteAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+            });
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
         } else if (wsMembership.role === "viewer") {
+          await appendOutbox(repos, {
+            workspaceId: workspaceId, projectId: null, actor,
+            eventType: "task_template.create.denied", action: "task_template.create", outcome: "denied",
+            targetType: "workspace", targetId: workspaceId,
+            reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
@@ -1028,6 +1040,12 @@ export function createTemplateUseCases(
             actor.userId !== null &&
             existing.createdByUserId === actor.userId;
           if (!canManageProject(role) && !isCreatorEditor) {
+            await appendOutbox(repos, {
+              workspaceId: existing.workspaceId, projectId: null, actor,
+              eventType: "task_template.delete.denied", action: "task_template.delete", outcome: "denied",
+              targetType: "workspace", targetId: existing.workspaceId,
+              reasonCode: "FORBIDDEN", payload: {},
+            });
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
           const tplDeleteAuthz = await evaluateProjectAuthz(
@@ -1043,6 +1061,12 @@ export function createTemplateUseCases(
             },
           );
           if (!tplDeleteAuthz.allowed) {
+            await appendOutbox(repos, {
+              workspaceId: existing.workspaceId, projectId: null, actor,
+              eventType: "task_template.delete.denied", action: "task_template.delete", outcome: "denied",
+              targetType: "workspace", targetId: existing.workspaceId,
+              reasonCode: tplDeleteAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+            });
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
         } else {
@@ -1051,6 +1075,12 @@ export function createTemplateUseCases(
             actor.userId !== null &&
             existing.createdByUserId === actor.userId;
           if (wsMembership.role !== "admin" && !isCreatorEditor) {
+            await appendOutbox(repos, {
+              workspaceId: existing.workspaceId, projectId: null, actor,
+              eventType: "task_template.delete.denied", action: "task_template.delete", outcome: "denied",
+              targetType: "workspace", targetId: existing.workspaceId,
+              reasonCode: "FORBIDDEN", payload: {},
+            });
             return fail(403, "FORBIDDEN", "error.forbidden");
           }
         }
@@ -1810,11 +1840,20 @@ export function createTemplateUseCases(
         const nowIso = nowDate.toISOString();
 
         if (!normalizedPayload && input.sourceProjectId) {
+          const denySource = async () => {
+            await appendOutbox(repos, {
+              workspaceId: workspaceId, projectId: null, actor,
+              eventType: "project_template.create.denied", action: "project_template.create", outcome: "denied",
+              targetType: "workspace", targetId: workspaceId,
+              reasonCode: "FORBIDDEN", payload: {},
+            });
+            return fail(404, "NOT_FOUND", "error.notFound");
+          };
           const sourceProject = await repos.projects.findById(
             input.sourceProjectId,
           );
           if (!sourceProject || sourceProject.workspaceId !== workspaceId) {
-            return fail(404, "NOT_FOUND", "error.notFound");
+            return denySource();
           }
           const snapRes = await snapshotProjectPayloadInTx(
             repos,
@@ -1830,7 +1869,7 @@ export function createTemplateUseCases(
               includeAutomations: input.includeAutomations ?? true,
             },
           );
-          if (!snapRes.ok) return snapRes;
+          if (!snapRes.ok) return snapRes.status === 404 ? denySource() : snapRes;
           normalizedPayload = snapRes.data;
         }
 

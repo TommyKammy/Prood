@@ -1,6 +1,7 @@
 // The source-to-document checks in project-profile, mutation-inventory and
 // audit-inventory run alongside this join. Do not count middleware as endpoints.
 import { readFileSync } from "node:fs";
+import { permissionChecks } from "./control-permission-checks.mjs";
 import { replayChecks } from "./control-replay-checks.mjs";
 const read = path => readFileSync(path, "utf8");
 
@@ -78,6 +79,13 @@ export function joinContracts({ rows, events }, contracts, readTest = read) {
     if (typeof replay?.audit === "string") {
       row.contract.replayAudit = replay.audit;
       linked.add(replay.audit);
+    }
+    // Permission cases run separately from the primary success test, like replays.
+    const permission = permissionChecks.find(check => check.key === key);
+    if (typeof permission?.audit === "string") {
+      if (!readTest("tests/" + permission.file + ".test.ts").includes(permission.title))
+        throw Error("Missing permission test: " + key);
+      linked.add(permission.audit);
     }
     for (const event of linked) {
       if (!byEvent.has(event)) throw Error("Unknown audit: " + event);

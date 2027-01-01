@@ -166,7 +166,7 @@ async function notices(repos: TransactionRepositories, target: PortfolioRecord, 
 }
 
 export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProjects) {
-  const { trackedUow, deps } = runtime;
+  const { trackedUow, deps, appendOutbox } = runtime;
   return {
     // Legacy broken references: only an active workspace admin may withdraw.
     // Never return the proposal, project names, participants or history from this endpoint.
@@ -178,7 +178,18 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
       const id = portfolio as PortfolioId;
       return runWorkTx(trackedUow,async repos => {
         const member = await repos.memberships.findByWorkspaceAndUser(wid,user);
-        if (member?.role !== "admin" || (await repos.users.findById(user))?.disabledAt !== null) return denied();
+        if (!member || (await repos.users.findById(user))?.disabledAt !== null) return denied();
+        if (member.role !== "admin") {
+          if (change) {
+            await appendOutbox(repos, {
+              workspaceId: wid, projectId: null, actor,
+              eventType: "investment.recovery.denied", action: "investment.recovery", outcome: "denied",
+              targetType: "workspace", targetId: wid,
+              reasonCode: "FORBIDDEN", payload: {},
+            });
+          }
+          return denied();
+        }
         const target = await repos.portfolios.findPortfolioById(id,{forUpdate:!!change});
         if (!target || target.workspaceId !== wid || target.archivedAt || target.deletedAt) return denied();
         const body = change?.body;
@@ -317,7 +328,15 @@ export function investmentOperations(runtime: WorkRuntime, resolve: ResolveProje
             flow.stage = "withdrawn";
           } else if (action === "return" || action === "review" || action === "approve" || action === "defer") {
             if (flow.stage !== "review" && flow.stage !== "decision") return conflict();
-            if (flow.applicant === user || (flow.stage === "review" ? flow.reviewer : flow.approver) !== user) return denied();
+            if (flow.applicant === user || (flow.stage === "review" ? flow.reviewer : flow.approver) !== user) {
+              await appendOutbox(repos, {
+                workspaceId: workspaceId, projectId: null, actor,
+                eventType: "investment.workflow.decide.denied", action: "investment.workflow.decide", outcome: "denied",
+                targetType: "workspace", targetId: workspaceId,
+                reasonCode: "FORBIDDEN", payload: {},
+              });
+              return denied();
+            }
             if (action === "return") {
               if (!reason) return invalid();
               flow.stage = "returned";

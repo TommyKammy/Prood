@@ -299,7 +299,10 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     ).data.project;
 
     // Viewer cannot create template (403)
-    const verifyDeniedTaskTemplatesPost = await guardRejectedWrite(h.db, ["task_templates"], null);
+    const verifyDeniedTaskTemplatesPost = await guardRejectedWrite(h.db, ["task_templates"], {
+      workspace_id: wsId, event_type: "task_template.create.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: wsId, reason_code: "FORBIDDEN",
+    }, "task_template.create");
     const viewerCreate = await api<ApiErrorResponse>(
       h,
       viewer.jar,

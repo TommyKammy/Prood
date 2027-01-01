@@ -808,7 +808,20 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     });
 
     // Viewer cannot create (403), can list (200)
-    const verifyDeniedSchedulesPost = await guardRejectedWrite(db, ["scheduled_jobs", "scheduled_job_runs"], null);
+    async function guardViewerDenial(action: "schedule.create" | "schedule.update" | "schedule.delete") {
+      const verify = await guardRejectedWrite(db, ["scheduled_jobs", "scheduled_job_runs"], {
+        workspace_id: fx.workspaceId, event_type: "schedule.job.denied", channel: "web",
+        actor_user_id: httpViewer.userId, target_id: fx.projectId, reason_code: "FORBIDDEN",
+      });
+      return async () => {
+        await verify();
+        const receipts = await db.kysely.selectFrom("outbox_events").select("target_type")
+          .where("actor_user_id", "=", httpViewer.userId).where("event_type", "=", "schedule.job.denied")
+          .where("action", "=", action).where("target_id", "=", fx.projectId).execute();
+        expect(receipts).toEqual([{ target_type: "project" }]);
+      };
+    }
+    const verifyViewerCreate = await guardViewerDenial("schedule.create");
     const viewerPost = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules`,
       {
@@ -827,7 +840,7 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
       },
     );
     expect(viewerPost.status).toBe(403);
-    await verifyDeniedSchedulesPost();
+    await verifyViewerCreate();
 
     const viewerList = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules`,
@@ -881,6 +894,18 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     expect(stalePatch.status).toBe(409);
     await verifyCreatedJob();
 
+    const verifyViewerUpdate = await guardViewerDenial("schedule.update");
+    const viewerUpdate = await app.request(
+      `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json", origin: "http://localhost:3000", cookie: httpViewer.cookie },
+        body: JSON.stringify({ expectedVersion: createdJob.version, enabled: false }),
+      },
+    );
+    expect(viewerUpdate.status).toBe(403);
+    await verifyViewerUpdate();
+
     const okPatch = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}`,
       {
@@ -927,13 +952,13 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     expect(await stale.json()).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
     expect(await events()).toHaveLength(0);
     const version = ((await okPatch.json()) as ScheduledJobResponse).job.version;
-    const verifyDeniedJobidDelete = await guardRejectedWrite(db, ["scheduled_jobs", "scheduled_job_runs"], null);
+    const verifyViewerDelete = await guardViewerDenial("schedule.delete");
     const viewerDelete = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}?expectedVersion=${version}`,
       { method: "DELETE", headers: { origin: "http://localhost:3000", cookie: httpViewer.cookie } },
     );
     expect(viewerDelete.status).toBe(403);
-    await verifyDeniedJobidDelete();
+    await verifyViewerDelete();
     const results = await Promise.all([1, 2].map(() => remove(`?expectedVersion=${version}`)));
     expect(results.filter(r => r.status === 200)).toHaveLength(1);
     expect([404, 409]).toContain(results.find(r => r.status !== 200)?.status);

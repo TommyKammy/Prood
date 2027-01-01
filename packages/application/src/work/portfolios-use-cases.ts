@@ -568,7 +568,15 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         if (!change) return { ok: true, data: { contractVersion: CONTRACT_VERSION, snapshot,
           review:await reviewFor(snapshot),latest: latest?.revision ?? 0, editable: editable && !version && !target.archivedAt } };
 
-        if (!editable) return denied();
+        if (!editable) {
+          await appendOutbox(repos, {
+            workspaceId: ws.workspaceId, projectId: null, actor,
+            eventType: "investment.save.denied", action: "investment.save", outcome: "denied",
+            targetType: "workspace", targetId: ws.workspaceId,
+            reasonCode: "FORBIDDEN", payload: {},
+          });
+          return denied();
+        }
         const body = change.body;
         if (!isPlainObject(body) || !validInvestment(body.plan) || !Number.isSafeInteger(body.revision)) return invalid();
         if (body.revision !== (latest?.revision ?? 0)) return conflict();

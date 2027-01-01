@@ -1841,7 +1841,10 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(memberTrash.raw).not.toContain("PRIVATE_TRASH_TASK");
     expect(memberTrash.data.items.every((item) => item.id !== privateTask.id)).toBe(true);
 
-    const verifyDeniedRestorePost = await guardRejectedWrite(h.db, [...taskTargets, "task_comments", "attachments", "task_source_links"], null);
+    const verifyDeniedRestorePost = await guardRejectedWrite(h.db, [...taskTargets, "task_comments", "attachments", "task_source_links"], {
+      workspace_id: ws, event_type: "task.restore.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: parent.id, reason_code: "FORBIDDEN",
+    }, "task.restore");
     const viewerRestore = await api<ApiErrorResponse>(
       h,
       viewer.jar,

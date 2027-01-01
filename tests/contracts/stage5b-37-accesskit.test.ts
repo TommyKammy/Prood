@@ -2721,20 +2721,25 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     );
     expect(tplNoTasks.status).toBe(201);
 
-    const verifyDeniedProjectTemplatesPost = await guardRejectedWrite(h.db, ["project_templates", "project_template_versions", "projects", "project_sections", "project_memberships", ...taskTargets], null);
-    const tplWithTasksDenied = await httpJson<ApiErrorResponse>(
-      h.app,
-      member.jar,
-      "POST",
-      `/api/v1/workspaces/${wsId}/project-templates`,
-      {
-        name: "Template With Tasks Denied",
-        sourceProjectId: prjBId,
-        includeTasks: true,
-      },
-    );
-    expect(tplWithTasksDenied.status).toBe(404);
-    await verifyDeniedProjectTemplatesPost();
+    for (const sourceProjectId of [prjBId, h.idGenerator.next("prj")]) {
+      const verifyDeniedProjectTemplatesPost = await guardRejectedWrite(h.db, ["project_templates", "project_template_versions", "projects", "project_sections", "project_memberships", ...taskTargets], {
+        workspace_id: wsId, event_type: "project_template.create.denied", channel: "web",
+        actor_user_id: member.userId, target_id: wsId, reason_code: "FORBIDDEN",
+      }, "project_template.create");
+      const tplWithTasksDenied = await httpJson<ApiErrorResponse>(
+        h.app,
+        member.jar,
+        "POST",
+        `/api/v1/workspaces/${wsId}/project-templates`,
+        {
+          name: "Template With Tasks Denied",
+          sourceProjectId,
+          includeTasks: true,
+        },
+      );
+      expect(tplWithTasksDenied.status).toBe(404);
+      await verifyDeniedProjectTemplatesPost();
+    }
 
     // 4. DELETE /api/v1/notes/:noteId enforces note:delete separately from note:write
     activeDenies = [];
@@ -4083,7 +4088,10 @@ describe("Stage 5B PR 37 Contracts: AccessKit I3-02 Shadow -> Dual & Kysely Quer
     );
     expect(tplPatched.status).toBe(200);
 
-    const verifyTemplateRemoval = await guardRejectedWrite(h.db, ["task_templates"], null);
+    const verifyTemplateRemoval = await guardRejectedWrite(h.db, ["task_templates"], {
+      workspace_id: wsId, event_type: "task_template.delete.denied", channel: "web",
+      actor_user_id: prjAdmin.userId, target_id: wsId, reason_code: "ACCESSKIT_DUAL_DENY",
+    }, "task_template.delete");
     const tplDeleteDenied = await httpJson<ApiErrorResponse>(
       h.app,
       prjAdmin.jar,

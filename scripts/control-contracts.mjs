@@ -328,7 +328,7 @@ export const contracts = [
   ["PATCH /api/v1/projects/:projectId/sections/:sectionId", "contracts/stage45-28-project-sections", "enforces section CRUD lifecycle", ["project.section.update.denied", "project.section.updated"]],
   ["POST /api/v1/projects/:projectId/sections/:sectionId/reorder", "contracts/stage45-28-project-sections", "enforces section CRUD lifecycle", ["project.section.reorder.denied", "project.section.reordered"]],
   ["POST /api/v1/projects/:projectId/schedules", "contracts/stage4-24-schedules", "detects stalled tasks", ["schedule.job.created"]],
-  ["PATCH /api/v1/projects/:projectId/schedules/:jobId", "contracts/stage4-24-schedules", "detects stalled tasks", ["schedule.job.updated"]],
+  ["PATCH /api/v1/projects/:projectId/schedules/:jobId", "contracts/stage4-24-schedules", "detects stalled tasks", ["schedule.job.updated", "schedule.job.denied"]],
   ["POST /api/v1/workspaces/:workspaceId/notes", "contracts/stage3-18-knowledge", "handles note CRUD", ["note.create.denied", "note.created"]],
   ["PATCH /api/v1/notes/:noteId", "contracts/stage3-18-knowledge", "handles note CRUD", ["note.update.denied", "note.updated"]],
   ["PATCH /api/v1/workspaces/:workspaceId/ai/settings", "contracts/stage4-26-ai-gateway", "enforces admin-only AI settings", ["ai.settings.update.denied", "ai.settings.updated"]],

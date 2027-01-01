@@ -124,4 +124,7 @@ export const cohorts = {
     ["POST /api/v1/projects/:projectId/messages/:messageId/reactions", "project.message.write.denied", 403, "covers T1-T6/T8 regressions"],
     ["POST /api/v1/projects/:projectId/messages/:messageId/replies", "project.message.write.denied", 403, "covers T1-T6/T8 regressions"],
   ],
+  "5N-13": [
+    ["PATCH /api/v1/projects/:projectId/schedules/:jobId", "schedule.job.denied", 403],
+  ],
 };

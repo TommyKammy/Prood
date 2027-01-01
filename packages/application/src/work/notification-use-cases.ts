@@ -911,6 +911,12 @@ export function createNotificationUseCases(runtime: WorkRuntime) {
           return fail(404, "NOT_FOUND", "error.notFound");
         }
         if (actorMembership.role !== "admin") {
+          await appendOutbox(repos, {
+            workspaceId: workspaceId, projectId: null, actor,
+            eventType: "notification.bounce.record.denied", action: "notification.bounce.record", outcome: "denied",
+            targetType: "workspace", targetId: workspaceId,
+            reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const targetMembership = await repos.memberships.findByWorkspaceAndUser(

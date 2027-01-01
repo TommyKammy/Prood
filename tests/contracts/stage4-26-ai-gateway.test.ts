@@ -620,7 +620,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(data.availability.configuredPurposes).toEqual(["task_summary"]);
     const body={expectedUpdatedAt:data.settings?.updatedAt,provider:"openai"};
     const path=root+"connection-test";
-    const verifyDeniedConnectionTestPost = await guardRejectedWrite(h.db, aiDenialTargets, null);
+    const verifyDeniedConnectionTestPost = await guardRejectedWrite(h.db, aiDenialTargets, {
+      workspace_id: h.workspaceId, event_type: "ai.connection.test.denied", channel: "web",
+      actor_user_id: h.memberId, target_id: h.workspaceId, reason_code: "FORBIDDEN",
+    }, "ai.connection.test");
     expect((await h.reqAs("member","POST",path,body)).status).toBe(403);
     await verifyDeniedConnectionTestPost();
     expect((await h.reqAs("admin","POST",path,{...body,expectedUpdatedAt:"old"})).status).toBe(409);
@@ -936,7 +939,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
 
     // 4) Automation rule draft -> validated against parseRule + Draflow compiler, NEVER writes automation_rules!
     // Non-manager member gets 403
-    const verifyDeniedAutomationRuleDraftPost = await guardRejectedWrite(h.db, aiDenialTargets, null);
+    const verifyDeniedAutomationRuleDraftPost = await guardRejectedWrite(h.db, aiDenialTargets, {
+      workspace_id: h.workspaceId, event_type: "ai.automation_rule.draft.denied", channel: "web",
+      actor_user_id: h.memberId, target_id: h.workspaceId, reason_code: "FORBIDDEN",
+    }, "ai.automation_rule.draft");
     const memberRuleRes = await h.reqAs(
       "member",
       "POST",
@@ -1244,7 +1250,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       { prompt: "draft", sourceNoteIds: [deletedNoteId], saveAsNewNote: false },
       { prompt: "draft", sourceNoteIds: [otherWsNoteId], saveAsNewNote: false },
     ]) {
-      const verifyDeniedNoteDraftPost = await guardRejectedWrite(h.db, aiDenialTargets, null);
+      const verifyDeniedNoteDraftPost = await guardRejectedWrite(h.db, aiDenialTargets, {
+        workspace_id: h.workspaceId, event_type: "ai.note.draft.denied", channel: "web",
+        actor_user_id: h.memberId, target_id: h.workspaceId, reason_code: "FORBIDDEN",
+      }, "ai.note.draft");
       const res = await h.reqAs(
         "member",
         "POST",
@@ -1256,7 +1265,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     }
 
     // Viewer with saveAsNewNote=true MUST fail 403 BEFORE calling LLM!
-    const verifyDeniedTaskSummaryPost = await guardRejectedWrite(h.db, aiDenialTargets, null);
+    const verifyDeniedTaskSummaryPost = await guardRejectedWrite(h.db, aiDenialTargets, {
+      workspace_id: h.workspaceId, event_type: "ai.task_summary.save.denied", channel: "web",
+      actor_user_id: h.viewerId, target_id: h.workspaceId, reason_code: "FORBIDDEN",
+    }, "ai.task_summary.save");
     const viewerWriteRes = await h.reqAs(
       "viewer",
       "POST",

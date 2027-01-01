@@ -4570,6 +4570,12 @@ export function createCollaborationUseCases(
           legacyAllowed: canWriteProjectTasks(role),
         });
         if (!preRestoreWriteAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: workspaceId, projectId: project.id, actor,
+            eventType: "task.restore.denied", action: "task.restore", outcome: "denied",
+            targetType: "task", targetId: task.id,
+            reasonCode: preRestoreWriteAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
@@ -4651,6 +4657,12 @@ export function createCollaborationUseCases(
           },
         );
         if (!lockedRestoreWriteAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: workspaceId, projectId: lockedPrimary.id, actor,
+            eventType: "task.restore.denied", action: "task.restore", outcome: "denied",
+            targetType: "task", targetId: task.id,
+            reasonCode: lockedRestoreWriteAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 

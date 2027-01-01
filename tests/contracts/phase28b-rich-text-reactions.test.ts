@@ -671,7 +671,10 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
     );
     expect(viewerGet.status).toBe(200);
     expect(viewerGet.data.taskReactions[0]?.reactedByMe).toBe(false);
-    const verifyViewerReactionRemoval = await guardRejectedWrite(h.db, ["tasks", "task_comments", "task_reactions", "task_comment_reactions"], null);
+    const verifyViewerReactionRemoval = await guardRejectedWrite(h.db, ["tasks", "task_comments", "task_reactions", "task_comment_reactions"], {
+      workspace_id: h.wsId, event_type: "task.comment.reaction.remove.denied", channel: "web",
+      actor_user_id: h.viewerUserId, target_id: taskId, reason_code: "FORBIDDEN",
+    }, "task.comment.reaction.remove");
     expect(
       (
         await h.req(

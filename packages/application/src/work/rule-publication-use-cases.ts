@@ -324,6 +324,16 @@ export function createRulePublicationUseCases(deps: RulePublicationUseCasesDeps)
               !membership ||
               membership.role !== "admin"
             ) {
+                if (user && user.disabledAt === null && membership) {
+                  await repos.outbox.append({
+                    id: deps.idGenerator.next("out"), eventId: deps.idGenerator.next("evt"), schemaVersion: 1,
+                    workspaceId: input.workspaceId, projectId: null, actorUserId,
+                    actorType: input.actorType ?? "user", channel: input.channel ?? "system",
+                    eventType: "rule.publish.denied", action: "rule.publish", outcome: "denied",
+                    targetType: "workspace", targetId: input.workspaceId, reasonCode: "FORBIDDEN",
+                    payload: {}, occurredAt: deps.clock.now().toISOString(),
+                  });
+                }
               return { status: "refused", reasons: ["forbidden"] };
             }
 

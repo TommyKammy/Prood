@@ -981,7 +981,10 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     expect(Array.isArray(deliveriesBody.deliveries)).toBe(true);
 
     // Non-admin member cannot record bounce -> 403
-    const verifyDeniedBouncesPost = await guardRejectedWrite(db, ["email_notifications", "user_notification_preferences"], null);
+    const verifyDeniedBouncesPost = await guardRejectedWrite(db, ["email_notifications", "user_notification_preferences"], {
+      workspace_id: workspaceId, event_type: "notification.bounce.record.denied", channel: "web",
+      actor_user_id: member.userId, target_id: workspaceId, reason_code: "FORBIDDEN",
+    }, "notification.bounce.record");
     const memberBounce = await app.request(
       `/api/v1/workspaces/${workspaceId}/notifications/bounces`,
       {

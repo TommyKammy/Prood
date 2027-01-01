@@ -1827,7 +1827,10 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     // Simulate a project deleted before the lifecycle guard was introduced.
     await h.db.kysely.updateTable("projects").set({deleted_at:h.clock.now().toISOString()}).where("id","=",project.id).execute();
     expect((await reqJson(h.app,next.jar,recovery)).status).toBe(404);
-    const verifyDeniedInvestmentRecoveryPut = await guardRejectedWrite(h.db, portfolioTargets, null);
+    const verifyDeniedInvestmentRecoveryPut = await guardRejectedWrite(h.db, portfolioTargets, {
+      workspace_id: ws.id, event_type: "investment.recovery.denied", channel: "web",
+      actor_user_id: next.userId, target_id: ws.id, reason_code: "FORBIDDEN",
+    }, "investment.recovery");
     expect((await put(next.jar,recovery,withdraw)).status).toBe(404);
     await verifyDeniedInvestmentRecoveryPut();
     expect((await reqJson(h.app,admin.jar,recovery)).data).toEqual({
@@ -2019,9 +2022,14 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await read(approver.jar)).reports[0]?.sources[0]?.progress).toBe("Later");
     await h.db.kysely.updateTable("projects").set({visibility:"private"}).where("id","=",b.id).execute();
     expect((await read(approver.jar)).reports).toEqual([]);
-    const verifyDeniedBriefingsPut = await guardRejectedWrite(h.db, portfolioTargets, null);
-    expect((await publish({revision:3})).status).toBe(404);
-    await verifyDeniedBriefingsPut();
+    for (const action of ["preview", "publish"]) {
+      const verifyDeniedBriefingsPut = await guardRejectedWrite(h.db, portfolioTargets, {
+        workspace_id: ws.id, event_type: "portfolio.briefing.publish.denied", channel: "web",
+        actor_user_id: admin.userId, target_id: ws.id, reason_code: "FORBIDDEN",
+      }, "portfolio.briefing.publish");
+      expect((await send({ action, revision: 3, pins: initialPins })).status).toBe(404);
+      await verifyDeniedBriefingsPut();
+    }
     const membership = (expectedVersion:number,projectIds:string[])=>reqJson(h.app,admin.jar,
       root+"/portfolios/"+pf.id+"/projects",{method:"PUT",body:{expectedVersion,projectIds}});
     expect((await membership(pf.version,[a.id])).status).toBe(200);
@@ -2077,7 +2085,10 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await archive(1,true)).status).toBe(409);
     expect((await archive(1,true,reviewer.jar)).status).toBe(403);
     expect((await reqJson(h.app,admin.jar,pfUrl+"?expectedVersion="+pf.version,{method:"DELETE"})).status).toBe(409);
-    const verifyDeniedWorkflowPut = await guardRejectedWrite(h.db, portfolioTargets, null);
+    const verifyDeniedWorkflowPut = await guardRejectedWrite(h.db, portfolioTargets, {
+      workspace_id: ws.id, event_type: "investment.workflow.decide.denied", channel: "web",
+      actor_user_id: admin.userId, target_id: ws.id, reason_code: "FORBIDDEN",
+    }, "investment.workflow.decide");
     expect((await run(admin.jar,1,"review")).status).toBe(404);
     await verifyDeniedWorkflowPut();
     expect((await run(reviewer.jar,1,"return",{reason:"Clarify"})).data.flow?.stage).toBe("returned");
@@ -2235,7 +2246,10 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect((await save(1)).status).toBe(200);
     expect((await read(reader.jar)).data.editable).toBe(false);
     expect((await read(reader.jar, "?revision=1")).status).toBe(404);
-    const verifyDeniedQuarterPut = await guardRejectedWrite(h.db, portfolioTargets, null);
+    const verifyDeniedQuarterPut = await guardRejectedWrite(h.db, portfolioTargets, {
+      workspace_id: ws.id, event_type: "investment.save.denied", channel: "web",
+      actor_user_id: reader.userId, target_id: ws.id, reason_code: "FORBIDDEN",
+    }, "investment.save");
     expect((await save(2, reader.jar)).status).toBe(404);
     await verifyDeniedQuarterPut();
     expect((await read(admin.jar, "?revision=1")).data.snapshot).toEqual(first.data.snapshot);
@@ -2304,7 +2318,10 @@ describe("Stage 5B PR 39 — Portfolios & Capacity contracts", () => {
     expect(readOnly.projects[0]?.reportHealth).toBe("at_risk");
     expect(JSON.stringify(readOnly)).not.toContain("Unpublished change");
     expect(readOnly.projects[0]?.summary).toBeUndefined();
-    const verifyDeniedPersonalListsPut = await guardRejectedWrite(h.db, portfolioTargets, null);
+    const verifyDeniedPersonalListsPut = await guardRejectedWrite(h.db, portfolioTargets, {
+      workspace_id: ws.id, event_type: "personal_list.save.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: ws.id, reason_code: "FORBIDDEN",
+    }, "personal_list.save");
     expect((await reqJson(h.app, viewer.jar, root + "/me/personal-lists", {
       method: "PUT", body: { userId: viewer.userId, kind: "pf-drafts", revision: 0,
         items: [{ id: portfolio.id, projects: [project.id], changes: "", concerns: "", decisions: "" }] },

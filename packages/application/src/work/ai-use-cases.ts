@@ -1233,6 +1233,14 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
       const member =
         actor.userId && (await repos.memberships.findByWorkspaceAndUser(workspaceId, actor.userId));
       if (!member || (probe && member.role !== "admin")) {
+        if (member && probe) {
+          await appendAiOutbox(repos, {
+            workspaceId: workspaceId, projectId: null, actor,
+            eventType: "ai.connection.test.denied", action: "ai.connection.test", outcome: "denied",
+            targetType: "workspace", targetId: workspaceId,
+            reasonCode: "FORBIDDEN", payload: {},
+          });
+        }
         return { ok: false as const, result: fail(403, "FORBIDDEN", "error.forbidden") };
       }
       if (evaluation) {
@@ -2031,6 +2039,12 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             entryPoint: "api",
           });
           if (!noteWriteAuthz.allowed) {
+            await appendAiOutbox(repos, {
+              workspaceId: workspaceId, projectId: null, actor,
+              eventType: "ai.task_summary.save.denied", action: "ai.task_summary.save", outcome: "denied",
+              targetType: "workspace", targetId: workspaceId,
+              reasonCode: noteWriteAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+            });
             return {
               ok: false as const,
               result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
@@ -2453,21 +2467,25 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           sourceProjectIdSet.add(projectId);
         }
 
+        // Treat absent, deleted and unreadable sources alike. Only the destination is known.
+        const denySource = async () => {
+          await appendAiOutbox(repos, {
+            workspaceId: workspaceId, projectId: null, actor,
+            eventType: "ai.note.draft.denied", action: "ai.note.draft", outcome: "denied",
+            targetType: "workspace", targetId: workspaceId,
+            reasonCode: "FORBIDDEN", payload: {},
+          });
+          return { ok: false as const, result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound") };
+        };
         const taskSnippets: string[] = [];
         for (const sourceTaskId of sourceTaskIds) {
           const task = await repos.tasks.findById(sourceTaskId);
           if (!task || task.workspaceId !== workspaceId || task.deletedAt !== null) {
-            return {
-              ok: false as const,
-              result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
-            };
+            return denySource();
           }
           const effective = await resolveTaskEffectiveProject(repos, task);
           if (!effective || effective.project.workspaceId !== workspaceId) {
-            return {
-              ok: false as const,
-              result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
-            };
+            return denySource();
           }
           const role = await resolveActorProjectRole(
             repos,
@@ -2487,10 +2505,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
             entryPoint: "api",
           });
           if (!taskReadAuthz.allowed) {
-            return {
-              ok: false as const,
-              result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
-            };
+            return denySource();
           }
           sourceProjectIdSet.add(effective.project.id);
           const taskStatus = task.statusId
@@ -2508,18 +2523,12 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
         for (const sourceNoteId of sourceNoteIds) {
           const note = await repos.notes.findById(sourceNoteId);
           if (!note || note.workspaceId !== workspaceId || note.deletedAt !== null) {
-            return {
-              ok: false as const,
-              result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
-            };
+            return denySource();
           }
           if (note.projectId !== null) {
             const noteProject = await repos.projects.findById(note.projectId);
             if (!noteProject || noteProject.workspaceId !== workspaceId) {
-              return {
-                ok: false as const,
-                result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
-              };
+              return denySource();
             }
             const role = await resolveActorProjectRole(
               repos,
@@ -2539,10 +2548,7 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
               entryPoint: "api",
             });
             if (!noteReadAuthz.allowed) {
-              return {
-                ok: false as const,
-                result: fail<AiGenerationResponse>(404, "NOT_FOUND", "error.notFound"),
-              };
+              return denySource();
             }
             sourceProjectIdSet.add(noteProject.id);
           }
@@ -3457,6 +3463,12 @@ export function createAiUseCases(deps: AiUseCasesDeps) {
           entryPoint: "api",
         });
         if (!prjAdminAuthz.allowed) {
+          await appendAiOutbox(repos, {
+            workspaceId: workspaceId, projectId: null, actor,
+            eventType: "ai.automation_rule.draft.denied", action: "ai.automation_rule.draft", outcome: "denied",
+            targetType: "workspace", targetId: workspaceId,
+            reasonCode: prjAdminAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+          });
           return {
             ok: false as const,
             result: fail<AiGenerationResponse>(403, "FORBIDDEN", "error.forbidden"),
