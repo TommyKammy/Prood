@@ -213,7 +213,13 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     await setWorkspaceRole(app, "viewer");
     expect((await authedFetch(app, requester, path)).status).toBe(200);
     const before = await workflowState(app);
+    const guardSubmission = () => guardRejectedWrite(app.db, approvalTargets, {
+      workspace_id: tenantId, event_type: "dueChange.request.denied", actor_user_id: requester,
+      channel: "api", target_id: app.taskRef, reason_code: "FORBIDDEN",
+    });
+    const verifyInitial = await guardSubmission();
     expect((await submit("viewer")).status).toBe(403);
+    await verifyInitial();
     expect(await workflowState(app)).toEqual(before);
     expect(await denials()).toEqual([denial]);
     expect(await db.selectFrom("idempotency_records").select("target_id")
@@ -236,7 +242,9 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     expect(await denials()).toEqual([denial]);
     // A stored success must not bypass the current role on replay.
     await setWorkspaceRole(app, "viewer");
+    const verifyReplay = await guardSubmission();
     expect((await submit("viewer")).status).toBe(403);
+    await verifyReplay();
     expect(await workflowState(app)).toEqual(after);
     checkEvidence("audit", "dueChange.request.denied/replay", await denials(), rows => rows.slice(1),
       rows => expect(rows).toEqual([denial, denial]));
@@ -251,6 +259,10 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       const title = "Reviewed task title";
       for (const role of ["viewer", "member"] as const) {
         await setWorkspaceRole(app, role);
+        const verifyDenied = role === "viewer" ? await guardRejectedWrite(app.db, approvalTargets, {
+          workspace_id: tenantId, event_type: "task.update.denied", actor_user_id: requester,
+          channel: "web", target_id: app.taskRef, reason_code: "FORBIDDEN",
+        }) : undefined;
         evidence.beginRequest();
         const response = await authedFetch(app, requester, "/api/v1/tasks/" + app.taskRef, {
           method: "PATCH", body: { title, expectedVersion: before.task.version },
@@ -261,6 +273,7 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
         });
         if (role === "viewer") {
           expect(response.status).toBe(403);
+          await verifyDenied!();
           expect(await workflowState(app)).toEqual(before);
           await expectAudit(app, "task.update.denied", requester, app.taskRef, "FORBIDDEN");
         } else {
@@ -284,7 +297,12 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       const before = await workflowState(app);
       const withdraw = (user: string) => authedFetch(app, user, "/api/v1/due-change-requests/" + operationId + "/withdraw" + query,
         { method: "POST", body: { idempotencyKey: "withdraw-evidence" } });
+      const verifyWithdraw = await guardRejectedWrite(app.db, approvalTargets, {
+        workspace_id: tenantId, event_type: "dueChange.withdraw.denied", actor_user_id: member,
+        channel: "api", target_id: operationId, reason_code: "FORBIDDEN",
+      });
       expect((await withdraw(member)).status).toBe(403);
+      await verifyWithdraw();
       expect(await workflowState(app)).toEqual(before);
       await expectAudit(app, "dueChange.withdraw.denied", member, operationId, "FORBIDDEN");
       const response = await withdraw(requester);
@@ -297,6 +315,15 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
         rows => rows.slice(1), rows => expect(rows).toEqual([
           expect.objectContaining({ actor_user_id: requester, target_id: operationId }),
         ]));
+      const revoked = await app.db.kysely.deleteFrom("workspace_memberships")
+        .where("workspace_id", "=", app.scene.tenantId).where("user_id", "=", requester).executeTakeFirst();
+      expect(Number(revoked.numDeletedRows)).toBe(1);
+      const verifyRevoked = await guardRejectedWrite(app.db, approvalTargets, {
+        workspace_id: app.scene.tenantId, actor_user_id: requester, channel: "api",
+        event_type: "dueChange.withdraw.denied", target_id: operationId, reason_code: "FORBIDDEN",
+      });
+      expect((await withdraw(requester)).status).toBe(404);
+      await verifyRevoked();
     });
 
     it("distinguishes task visibility from approval authority", async () => {
@@ -312,6 +339,10 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       const id = await createApprovalForOp(app, request.operationId);
       const before = await workflowState(app);
       for (const actor of [member, approver]) {
+        const verifyDenied = actor === member ? await guardRejectedWrite(app.db, approvalTargets, {
+          workspace_id: tenantId, event_type: "approval.answer.denied", actor_user_id: member,
+          channel: "api", target_id: id, reason_code: "NOT_ASSIGNED",
+        }) : undefined;
         evidence.beginRequest();
         const response = await authedFetch(app, actor, "/api/v1/approval-requests/" + id + "/answer" + query, {
           method: "POST", body: { answer: "approve", requestKey: "approval-" + actor },
@@ -322,6 +353,7 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
         });
         if (actor === member) {
           expect(response.status).toBe(403);
+          await verifyDenied!();
           expect(await workflowState(app)).toEqual(before);
           await expectAudit(app, "approval.answer.denied", member, id, "NOT_ASSIGNED");
         } else {
@@ -353,6 +385,11 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       const before = await workflowState(app);
       for (const role of ["viewer", "member"] as const) {
         await setWorkspaceRole(app, role);
+        const verifyDenied = role === "viewer" ? await guardRejectedWrite(app.db,
+          sharing ? ["project_view_tabs", "project_tab_settings"] : approvalTargets, {
+          workspace_id: tenantId, event_type: sharing ? "project.view_tab.write.denied" : "task.delete.denied", actor_user_id: requester,
+          channel: "web", target_id: target, reason_code: "FORBIDDEN",
+        }) : undefined;
         evidence.beginRequest();
         const result = sharing
           ? await authedFetch(app, requester, views + "/settings", {
@@ -365,6 +402,7 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
           action: sharing ? "write" : "delete", allowed: role === "member" });
         if (role === "viewer") {
           expect(result.status).toBe(403);
+          await verifyDenied!();
           expect(await workflowState(app)).toEqual(before);
           if (sharing) expect(await read()).toEqual(settings);
           await expectAudit(app, sharing ? "project.view_tab.write.denied" : "task.delete.denied", requester, target, "FORBIDDEN");
@@ -388,13 +426,21 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
     expect(unauth.status).toBe(401);
 
     // Foreign tenant user cannot read or request on main workspace task -> 404
+    const guardForeign = (event_type: string) => guardRejectedWrite(app.db, approvalTargets, {
+      workspace_id: app.scene.tenantId, event_type, actor_user_id: app.scene.foreign.user,
+      channel: "api", target_id: app.taskRef, reason_code: "FORBIDDEN",
+    });
+    const verifyForeignList = await guardForeign("dueChange.read.denied");
     const foreignList = await authedFetch(app, app.scene.foreign.user, taskPath);
     expect(foreignList.status).toBe(404);
+    await verifyForeignList();
+    const verifyForeignCreate = await guardForeign("dueChange.request.denied");
     const foreignCreate = await authedFetch(app, app.scene.foreign.user, taskPath, {
       method: "POST",
       body: { requestedDueOn: "2027-02-15" },
     });
     expect(foreignCreate.status).toBe(404);
+    await verifyForeignCreate();
 
     const denied = await app.db.kysely.selectFrom("outbox_events")
       .select(["action", "actor_user_id", "target_id", "reason_code"])
@@ -635,6 +681,17 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       replayed: true,
     });
     expect(await workflowState(app)).toEqual(committed);
+    const revoked = await app.db.kysely.deleteFrom("workspace_memberships")
+      .where("workspace_id", "=", app.scene.tenantId).where("user_id", "=", app.scene.approver).executeTakeFirst();
+    expect(Number(revoked.numDeletedRows)).toBe(1);
+    const verifyRevoked = await guardRejectedWrite(app.db, approvalTargets, {
+      workspace_id: app.scene.tenantId, actor_user_id: app.scene.approver, channel: "api",
+      event_type: "approval.answer.denied", target_id: requestId, reason_code: "FORBIDDEN",
+    });
+    expect((await authedFetch(app, app.scene.approver, answerPath, {
+      method: "POST", headers: { "idempotency-key": "rk-header-only" }, body: { answer: "approve" },
+    })).status).toBe(403);
+    await verifyRevoked();
   });
 
   it("reports all 7 statuses and calendar reflection states accurately", async () => {
@@ -695,6 +752,12 @@ describe(`Draflow U-01 HTTP API & openProodU01App contracts (${targetDb})`, () =
       status: "applied",
       calendar: { status: "pending" },
     });
+
+    const changed = await app.db.uow.run(repos => repos.outbox.listAll());
+    expect(changed.filter(e => e.eventType === "task.dueDateChanged")).toEqual([
+      expect.objectContaining({ workspaceId: app.scene.tenantId, actorUserId: app.scene.requester,
+        outcome: "succeeded", targetType: "task" }),
+    ]);
 
     // Cannot withdraw an already-applied operation -> 409
     const withdrawApplied = await authedFetch(

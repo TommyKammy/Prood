@@ -1,4 +1,4 @@
-// Opt-in instrumentation. Never loaded by the production build or regular CI.
+// Opt-in instrumentation. Used by the isolated evidence run, never by the production build.
 import { nativePairs } from "./mutation-race.mjs";
 import { defineConfig } from "vitest/config";
 
@@ -6,12 +6,12 @@ const record = `
 import { expect as traceExpect } from "vitest";
 import { appendFileSync as writeTrace } from "node:fs";
 import { relative as traceRelative } from "node:path";
-function traceMutation(route, status) {
+function traceMutation(route, status, auditType = undefined) {
   const { testPath, currentTestName } = traceExpect.getState();
   if (!testPath || !currentTestName) return;
   const file = traceRelative(process.cwd(), testPath);
   writeTrace(process.env.PROOD_TRACE_DIR + "/" + process.env.PROOD_TEST_DB + "-" + process.pid + ".jsonl",
-    JSON.stringify([route, status, file, currentTestName]) + "\\n");
+    JSON.stringify([route, status, file, currentTestName, ...(auditType !== undefined ? [auditType] : [])]) + "\\n");
 }
 `;
 
@@ -62,7 +62,7 @@ export default defineConfig({
           const guardId = crypto.randomUUID();
           traceMutation("guard:start", guardId);
         `, "  };", `
-          traceMutation("guard:verified", guardId);
+          traceMutation("guard:verified", guardId, expected === null ? false : expected?.event_type);
         `);
       }
       if (id.endsWith("/apps/server/dist/app.js")) {

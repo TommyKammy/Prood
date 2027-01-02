@@ -764,6 +764,10 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
     // automationHistory exposes both the applied receipt (with persisted HTTP status) and automation.http.succeeded
     const history = await work.automationHistory(adminActor, fx.projectId, fx.taskId);
     expect(history.ok).toBe(true);
+    expect((await db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "automation.http.succeeded" && e.payload.run === runId)).toEqual([
+      expect.objectContaining({ targetId: fx.taskId, actorUserId: fx.adminId, outcome: "succeeded" }),
+    ]);
     if (history.ok) {
       expect(
         history.data.entries.some(
@@ -984,6 +988,9 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
       "undo",
     );
     expect(undoOk.ok).toBe(true);
+    expect(await db.uow.run(r => r.outbox.listAll())).toContainEqual(expect.objectContaining({
+      eventType: "automation.undo", targetId: fx.taskId, actorUserId: fx.adminId, outcome: "succeeded",
+    }));
 
     const afterUndo = await db.uow.run((r) => r.tasks.findById(fx.taskId));
     expect(afterUndo?.statusId).toBe(fx.todoStatusId);
@@ -1379,6 +1386,10 @@ describe(`Stage 4 PR 23b compound automation & safety (${targetDb})`, () => {
       fx.taskId,
     );
     expect(hist.ok).toBe(true);
+    expect((await db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "automation.http.failed" && e.payload.run === "run_subtask_http_fail")).toEqual([
+      expect.objectContaining({ targetId: fx.taskId, actorUserId: fx.adminId, outcome: "denied" }),
+    ]);
     if (hist.ok) {
       expect(
         hist.data.entries.some(

@@ -1,6 +1,6 @@
 import { fixtureWrite } from "../fixture-submission.js";
 import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
-import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
+import { approvalTargets, guardRejectedWrite, mutationState, noteTargets, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createReplayKey } from "@prood/domain";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -420,6 +420,10 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     expect(crossWsDep.status).toBe(404);
 
     // 5. Viewer cannot create dependency (403)
+    const verifyViewerCreate = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: ws1Id, event_type: "task.dependency.create.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: taskA.id, reason_code: "FORBIDDEN",
+    });
     const viewerCreate = await h.app.request(
       `http://prood.test/api/v1/tasks/${taskA.id}/dependencies`,
       {
@@ -433,6 +437,7 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
       },
     );
     expect(viewerCreate.status).toBe(403);
+    await verifyViewerCreate();
 
     const verifyBeforeCreate = await guardRejectedWrite(h.db, taskTargets);
     for (const [expectedVersion, status] of [[undefined, 400], [taskA.version, 409]] as const) {
@@ -634,17 +639,23 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     expect(memberProjDepsBody.dependencies).toHaveLength(2); // A->B and B->C only
 
     // Delete requires the selected edge and the anchor version. Failed requests do not reserve a key.
-    const remove = (expectedVersion?: number) => h.app.request(
+    const remove = (expectedVersion?: number, jar = admin.jar) => h.app.request(
       `http://prood.test/api/v1/tasks/${taskA.id}/dependencies/${depABBody.dependency.id}`,
       {
         method: "DELETE",
         headers: {
-          origin: "http://prood.test", cookie: admin.jar.toHeader(),
+          origin: "http://prood.test", cookie: jar.toHeader(),
           "content-type": "application/json", "Idempotency-Key": "dep-del-1",
         },
         body: JSON.stringify({ expectedVersion }),
       },
     );
+    const verifyViewerDelete = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: ws1Id, event_type: "task.dependency.delete.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: depABBody.dependency.id, reason_code: "FORBIDDEN",
+    });
+    expect((await remove(updatedA.version, viewer.jar)).status).toBe(403);
+    await verifyViewerDelete();
     const verifyBeforeDelete = await guardRejectedWrite(h.db, taskTargets);
     expect((await remove()).status).toBe(400);
     await verifyBeforeDelete();
@@ -656,6 +667,16 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     await verifyBeforeDelete();
     const delRes = await remove(updatedA.version);
     expect(delRes.status).toBe(200);
+    const dependencyEvents = await h.db.uow.run(r => r.outbox.listAll());
+    for (const [eventType, targetId, actorUserId, outcome] of [
+      ["task.dependency.create.denied", taskA.id, viewer.userId, "denied"],
+      ["task.dependency.created", depABBody.dependency.id, admin.userId, "succeeded"],
+      ["task.dependency.delete.denied", depABBody.dependency.id, viewer.userId, "denied"],
+      ["task.dependency.deleted", depABBody.dependency.id, admin.userId, "succeeded"],
+    ] as const) {
+      expect(dependencyEvents.filter(e => e.eventType === eventType && e.targetId === targetId &&
+        e.actorUserId === actorUserId), eventType).toEqual([expect.objectContaining({ outcome })]);
+    }
     const delBody = (await delRes.json()) as DeleteTaskDependencyResponse;
     expect(delBody.deletedDependencyId).toBe(depABBody.dependency.id);
     const verifyAfterDelete = await guardRejectedWrite(h.db, taskTargets);
@@ -978,6 +999,205 @@ describe(`Stage 3 PR 19 Timeline & Dependencies contracts (${process.env.PROOD_T
     const invoke = (name: string, args: object) => callTool(sequence++, name, { ...args });
     return { h, admin, projId, wsId, post, invoke };
   }
+
+  it.each([
+    "create_note", "update_note", "delete_note", "create_task_comment", "request_task_approval",
+    "create_project_section", "create_task_dependency", "delete_task_dependency",
+    "create_project_view", "create_task", "MCP create_project_view", "MCP create_task",
+  ])("revalidates stored %s receipts after membership removal", async operation => {
+    const { h, admin, projId, wsId, post, invoke } = await appendFixture();
+    const tool = operation.replace(/^MCP /, "");
+    const key = "receipt-" + tool;
+    const project = "projects/" + projId;
+    const task = async (title: string) => {
+      const result = await post(project + "/tasks", { title }, title);
+      expect(result.status).toBe(201);
+      return result.data.task as { id: string; version: number };
+    };
+    const prepare = async () => {
+      if (tool.endsWith("_note")) {
+        const path = "workspaces/" + wsId + "/notes";
+        const body = { title: "Original", projectId: projId };
+        if (tool === "create_note") return { path, body };
+        const created = await post(path, body, "original");
+        expect(created.status).toBe(201);
+        const note = created.data.note as { id: string; version: number };
+        return { path: "notes/" + note.id, target: note.id, method: tool === "update_note" ? "PATCH" : "DELETE",
+          body: { expectedVersion: note.version, ...(tool === "update_note" ? { title: "Edited" } : {}) } };
+      }
+      if (tool === "create_project_section") return { path: project + "/sections", body: { name: "Review" } };
+      if (tool === "create_project_view") return { path: project + "/views", body: { name: "Review", viewKind: "board" } };
+      if (tool === "create_task") return { path: project + "/tasks", body: { title: "Review" } };
+      const { id: target, version: expectedVersion } = await task("Source");
+      const base = "tasks/" + target;
+      if (tool === "request_task_approval") return { target, path: base + "/approvals", body: { approverUserId: admin.userId, note: "Review" } };
+      if (tool === "create_task_comment") return { target, path: base + "/comments", body: { body: "Review" } };
+      const path = base + "/dependencies";
+      const body = { expectedVersion, targetTaskId: (await task("Target")).id, type: "blocks" };
+      if (tool === "create_task_dependency") return { path, target, body };
+      const edge = await post(path, body, "edge");
+      expect(edge.status).toBe(201);
+      return { path: path + "/" + (edge.data.dependency as { id: string }).id, method: "DELETE", target, body: { expectedVersion } };
+    };
+    const request = await prepare();
+    const mcp = operation.startsWith("MCP ");
+    const send = async () => {
+      if (mcp) {
+        const result = await invoke(tool, { ...request.body, idempotencyKey: key,
+          ...(tool === "create_task" ? { projectRef: projId } : { projectId: projId }) });
+        return { status: result.isError ? (result.payload.error as { status: number }).status : 200, data: result.payload };
+      }
+      const res = await h.app.request("http://prood.test/api/v1/" + request.path, {
+        method: request.method ?? "POST", headers: { cookie: admin.jar.toHeader(), origin: "http://prood.test",
+          "content-type": "application/json", "Idempotency-Key": key },
+        body: JSON.stringify(request.body),
+      });
+      return { status: res.status, data: await res.json() as Record<string, unknown> };
+    };
+    const first = await send();
+    expect([200, 201]).toContain(first.status);
+    const receipt = await send();
+    expect([200, 201]).toContain(receipt.status);
+    const identity = (data: Record<string, unknown>) =>
+      Object.fromEntries(Object.entries(data).filter(([k]) => k !== "idempotentReplay"));
+    expect(identity(receipt.data)).toEqual(identity(first.data));
+    const revoked = await h.db.kysely.deleteFrom("workspace_memberships").where("workspace_id", "=", wsId)
+      .where("user_id", "=", admin.userId).executeTakeFirst();
+    expect(Number(revoked.numDeletedRows)).toBe(1);
+    const events: Record<string, string> = {
+      create_note: "note.read.denied", update_note: "note.read.denied", delete_note: "note.read.denied",
+      create_task_dependency: "task.read.denied", delete_task_dependency: "task.read.denied",
+      create_project_section: "project.section.create.denied", create_task_comment: "task.comment.create.denied",
+      request_task_approval: "task.approval.request.denied", create_project_view: "project.read.denied",
+      create_task: "task.read.denied",
+    };
+    const verify = await guardRejectedWrite(h.db, [...approvalTargets, ...noteTargets, "project_sections",
+      "task_comments", "project_view_tabs", "project_tab_settings", "issue_key_counters"], {
+      workspace_id: wsId, actor_user_id: admin.userId, channel: mcp ? "mcp" : "web",
+      event_type: events[tool]!, reason_code: "FORBIDDEN",
+      target_id: tool === "create_task" ? (first.data.task as { id: string }).id :
+        tool === "create_note" ? (first.data.note as { id: string }).id : request.target ?? projId,
+    });
+    const denied = await send();
+    expect(denied.status).toBe(404);
+    await verify();
+  });
+
+  it.each([
+    "create_note", "update_note", "restore_note_revision", "delete_note",
+    "create_task_comment", "request_task_approval", "create_project_section",
+    "apply_task_template", "create_task_dependency", "delete_task_dependency",
+  ])("rechecks membership on %s replay and preserves business state", async tool => {
+    const { h, admin, projId, wsId, post, invoke } = await appendFixture();
+    const project = { projectId: projId };
+    const task = async (title: string) => {
+      const created = await post(`projects/${projId}/tasks`, { title }, title);
+      expect(created.status).toBe(201);
+      return created.data.task as { id: string; version: number };
+    };
+    async function input() {
+      if (tool === "create_project_section") return { ...project, name: "Section" };
+      if (tool === "apply_task_template") {
+        const template = await post(`workspaces/${wsId}/task-templates`, { name: "Template", payload: { title: "Child" } });
+        expect(template.status).toBe(201);
+        return { ...project, templateId: (template.data.template as { id: string }).id };
+      }
+      if (tool.includes("note")) {
+        const body = { workspaceId: wsId, ...project, title: "Note" };
+        if (tool === "create_note") return body;
+        const note = await post(`workspaces/${wsId}/notes`, body, "original");
+        expect(note.status).toBe(201);
+        const noteId = (note.data.note as { id: string }).id;
+        if (tool === "delete_note") return { noteId, expectedVersion: 1 };
+        const edit = { noteId, expectedVersion: 1, title: "Edited" };
+        if (tool === "update_note") return edit;
+        expect((await invoke("update_note", { ...edit, idempotencyKey: "edit" })).isError).toBe(false);
+        const revisions = await invoke("list_note_revisions", { noteId });
+        const first = (revisions.payload.revisions as { id: string; version: number }[]).find(r => r.version === 1)!;
+        return { noteId, expectedVersion: 2, revisionId: first.id };
+      }
+      const { id: taskRef, version: expectedVersion } = await task("Source");
+      if (tool === "create_task_comment") return { taskRef, body: "Comment" };
+      if (tool === "request_task_approval") return { taskRef, approverUserId: admin.userId, note: "Review" };
+      const edge = { taskRef, expectedVersion, targetTaskId: (await task("Target")).id, type: "blocks" };
+      if (tool === "create_task_dependency") return edge;
+      const created = await invoke("create_task_dependency", { ...edge, idempotencyKey: "edge" });
+      expect(created.isError).toBe(false);
+      return { taskRef, expectedVersion, dependencyId: (created.payload.dependency as { id: string }).id };
+    }
+    const values = await input();
+    const args = { ...values, idempotencyKey: "review-" + tool };
+    const submit = () => invoke(tool, args);
+    const targets = [...approvalTargets, ...noteTargets, "workspace_memberships", "project_sections",
+      "task_comments", "task_templates", "issue_key_counters"] as const;
+    const first = await submit();
+    expect(first.isError).toBe(false);
+    // The SDK records one disclosure for each successful response, including a replay.
+    const successes = () => h.db.kysely.selectFrom("outbox_events")
+      .select(["event_id", "event_type", "actor_user_id", "action", "channel", "reason_code"])
+      .where("outcome", "=", "succeeded").orderBy("event_id").execute();
+    const prior = await successes();
+    const ids = new Set(prior.map(e => e.event_id));
+    const initial = await mutationState(h.db, targets);
+    expect((await submit()).isError).toBe(false);
+    const after = await successes();
+    expect(after.filter(e => ids.has(e.event_id))).toEqual(prior);
+    expect(after.filter(e => !ids.has(e.event_id))).toEqual([{
+      event_id: expect.any(String), event_type: "mcp.disclosure.authorized", actor_user_id: admin.userId,
+      action: tool, channel: "mcp", reason_code: null,
+    }]);
+    const replayed = await mutationState(h.db, targets);
+    const { outbox_events: firstAudit, ...beforeEffects } = initial;
+    const { outbox_events: secondAudit, ...afterEffects } = replayed;
+    expect(secondAudit!.count).toBe(firstAudit!.count + 1);
+    expect(afterEffects).toEqual(beforeEffects);
+    const restore = "revisionId" in values && values.revisionId
+      ? () => post(`notes/${values.noteId}/revisions/${values.revisionId}/restore`,
+        { expectedVersion: values.expectedVersion }, args.idempotencyKey)
+      : undefined;
+    if (restore) {
+      // An exact replay only reads the current note. Losing write access alone
+      // still permits a receipt, but must not restore another revision.
+      await h.db.kysely.updateTable("workspace_memberships").set({ role: "viewer" })
+        .where("workspace_id", "=", wsId).where("user_id", "=", admin.userId).execute();
+      const beforeRead = await mutationState(h.db, targets);
+      const receipt = await restore();
+      expect(receipt.status).toBe(200);
+      expect(receipt.data).toMatchObject({ idempotentReplay: true, note: { id: "noteId" in values ? values.noteId : undefined } });
+      expect(await mutationState(h.db, targets)).toEqual(beforeRead);
+    }
+    const removed = await h.db.kysely.deleteFrom("workspace_memberships")
+      .where("workspace_id", "=", wsId).where("user_id", "=", admin.userId).executeTakeFirst();
+    expect(Number(removed.numDeletedRows)).toBe(1);
+    const events: Record<string, string> = {
+      create_project_section: "project.section.create.denied",
+      create_task_comment: "task.comment.create.denied",
+      request_task_approval: "task.approval.request.denied",
+      apply_task_template: "project.read.denied",
+      create_task_dependency: "task.read.denied",
+      delete_task_dependency: "task.read.denied",
+      create_note: "note.read.denied", update_note: "note.read.denied",
+      restore_note_revision: "note.read.denied", delete_note: "note.read.denied",
+    };
+    const target = tool === "create_note" ? (first.payload.note as { id: string }).id :
+      "noteId" in values ? values.noteId! : "taskRef" in values ? values.taskRef! : projId;
+    const denial = {
+      workspace_id: wsId, actor_user_id: admin.userId, event_type: events[tool]!,
+      target_id: target, reason_code: "FORBIDDEN",
+    };
+    const verify = await guardRejectedWrite(h.db, targets, { ...denial, channel: "mcp" });
+    const denied = await submit();
+    expect(denied.isError).toBe(true);
+    expect(denied.payload.error).toMatchObject({ status: 404 });
+    await verify();
+    if (restore) {
+      const verifyHttp = await guardRejectedWrite(h.db, targets, { ...denial, channel: "web" });
+      const response = await restore();
+      expect(response.status).toBe(404);
+      expect(response.data).not.toHaveProperty("note");
+      await verifyHttp();
+    }
+  });
 
   it("#196 shares versioned task keys across HTTP and MCP and rejects obsolete generations", async () => {
     const { h, admin, projId, post, invoke } = await appendFixture();

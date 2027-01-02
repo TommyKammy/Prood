@@ -35,7 +35,17 @@ export function pairedResults(reports, revision, registered) {
 }
 
 // Only a single operation between the before snapshot and a successful DB
-// comparison can receive attribution. Never infer an assertion from a 403 alone.
+// comparison can receive attribution. Never infer an assertion from a response alone.
+export function normalizedCase(title, db) {
+  return title.replace(" (" + db + ") > ", " (DB) > ").replace(" [" + db + "] > ", " [DB] > ");
+}
+
+export function pairedAudits(row, code) {
+  return (row.sqlite[code]?.audits ?? []).filter(left =>
+    row.postgres[code]?.audits?.some(right => left.file === right.file && left.event === right.event &&
+      normalizedCase(left.title, "sqlite") === normalizedCase(right.title, "postgres")));
+}
+
 export function compareObservations(rows) {
   const paired = (row, predicate) => [row.sqlite, row.postgres].every(db =>
     Object.keys(db).some(code => predicate(Number(code))));
@@ -45,7 +55,10 @@ export function compareObservations(rows) {
     observed: group.filter(row => paired(row, () => true)).length,
     success: group.filter(row => paired(row, success)).length,
     successAndForbidden: group.filter(row => paired(row, success) && paired(row, code => code === 403)).length,
-    forbiddenStateCompared: group.filter(row => row.sqlite[403]?.stateCompared && row.postgres[403]?.stateCompared).length,
+    ...Object.fromEntries([[401, "unauthorized"], [403, "forbidden"], [404, "hidden"], [429, "rateLimited"]].flatMap(([code, name]) => [
+      [name + "StateAndAudit", group.filter(row => pairedAudits(row, code).length).length],
+      [name + "StateCompared", group.filter(row => row.sqlite[code]?.stateCompared && row.postgres[code]?.stateCompared).length],
+    ])),
   });
   return { total: summarize(rows), byCategory: Object.fromEntries(
     Object.entries(Object.groupBy(rows, row => row.category)).map(([key, group]) => [key, summarize(group)])) };
@@ -54,7 +67,7 @@ export function compareObservations(rows) {
 export function attributeObservations(records, passed, lookup, db, onCall) {
   const active = new Map();
   let observed = 0;
-  for (const [key, code, file, title] of records) {
+  for (const [key, code, file, title, auditType] of records) {
     const test = JSON.stringify([file, title]);
     if (!passed.has(test)) continue;
     const guard = active.get(test);
@@ -65,9 +78,45 @@ export function attributeObservations(records, passed, lookup, db, onCall) {
         active.delete(test);
         continue;
       }
-      const [call] = guard.calls;
-      if (guard.calls.length === 1 && call.code === 403 && lookup.has(call.key)) {
-        lookup.get(call.key)[db][403] = { file, title, stateCompared: true };
+      // U-01 authedFetch creates the fixture session before the business call.
+      // The MCP SDK records the tool, then its successful HTTP envelope.
+      // Match only these exact pairs and only after an explicit audit check.
+      const [first, second] = guard.calls;
+      let call = guard.calls.length === 1 ? first : undefined;
+      if (guard.calls.length === 2) {
+        if (auditType && file === "tests/contracts/i1a-u01-due-change-http.test.ts" &&
+            first.key === "POST /api/auth/*" && first.code === 200 &&
+            (lookup.get(second.key)?.category === "http-write" ||
+              (second.key === "GET /api/v1/tasks/:taskRef/due-change-requests" && second.code === 404))) call = second;
+        // false is an explicit zero-event comparison; undefined is unverified.
+        if ((auditType || auditType === false) && file === "tests/contracts/mcp-sdk-parity.test.ts" &&
+            lookup.get(first.key)?.category === "mcp-write" &&
+            second.key === "POST /mcp" && second.code === 200) call = first;
+      }
+      // These SDK clients connect just before their first tool call. The SSE
+      // handshake can finish inside the guard. Never discard unrelated requests.
+      const tool = file === "tests/contracts/atomic-start-task.test.ts" ? "MCP start_task"
+        : file === "tests/contracts/i1b-change-set-u02.test.ts" ? "MCP request_task_change_set" : null;
+      if (tool && auditType && guard.calls.length >= 2) {
+        const [request, envelope] = guard.calls.slice(-2);
+        const handshake = guard.calls.length === 3 && first.key === "GET /mcp" && first.code === 200;
+        if ((guard.calls.length === 2 || handshake) && request.key === tool &&
+            lookup.get(tool)?.category === "mcp-write" && envelope.key === "POST /mcp" &&
+            envelope.code === 200) call = request;
+      }
+      if ([400, 401, 403, 404, 409, 422, 429].includes(call?.code) && lookup.has(call.key)) {
+        const statuses = lookup.get(call.key)[db];
+        const audits = statuses[call.code]?.audits ?? [];
+        if (typeof auditType === "string" && auditType &&
+            !audits.some(a => a.file === file && a.title === title && a.event === auditType)) {
+          audits.push({ file, title, event: auditType });
+        }
+        const comparisons = statuses[call.code]?.comparisons ?? [];
+        const audit = auditType === false || typeof auditType === "string" ? auditType : undefined;
+        if (!comparisons.some(c => c.file === file && c.title === title && c.audit === audit)) {
+          comparisons.push({ file, title, ...(audit === undefined ? {} : { audit }) });
+        }
+        statuses[call.code] = { file, title, stateCompared: true, comparisons, ...(audits.length ? { audits } : {}) };
       }
       guard.calls = [];
     } else {

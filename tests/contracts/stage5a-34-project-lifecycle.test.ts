@@ -1,7 +1,9 @@
+import { createLocalFsAttachmentStorage } from "@prood/integration-storage";
+import { CONTRACT_VERSION } from "@prood/contracts";
 import { fixtureWrite } from "../fixture-submission.js";
 import { deliverOne } from "../../apps/worker/src/task-notifications.js";
 import { checkIntegrationResponse } from "../integration-task-schema.js";
-import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
+import { guardWorkerDenial, guardRejectedWrite, taskTargets, mutationState } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync, existsSync } from "node:fs";
@@ -12,6 +14,7 @@ import {
   authorizeBusinessApp,
   type BusinessAppHandler,
   exchangeBusinessAppSecret,
+  createAttachmentUseCases,
   createRealtimeHub,
   createRealtimeUseCases,
   createSystemIdGenerator,
@@ -40,6 +43,7 @@ import type {
 } from "@prood/contracts";
 import type { ProjectId, SectionId, TaskPublicId, UserId } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
+import { createKnowledgeUseCases } from "@prood/feature-knowledge/server";
 import { createProodMcpServer } from "@prood/integration-mcp-sdk";
 import {
   createWorkerService,
@@ -59,6 +63,11 @@ import {
   restoreSqliteDatabase,
 } from "@prood/persistence-sqlite";
 import { createApp, runAdminCli } from "@prood/server";
+
+const projectTargets = [
+  ...taskTargets, "projects", "project_memberships", "project_statuses", "project_sections",
+  "project_view_tabs", "scheduled_jobs", "portfolio_projects", "user_favorites",
+] as const;
 
 const AUTH_SECRET = "prood-stage5a-34-lifecycle-secret32";
 
@@ -94,6 +103,7 @@ class CookieJar {
 }
 
 interface Harness {
+  storage?: ReturnType<typeof createLocalFsAttachmentStorage>;
   auth: ReturnType<typeof createBetterAuthAdapter>;
   driver: DbDriverKind;
   db: KyselyBackedDatabaseClient;
@@ -120,7 +130,7 @@ afterEach(async () => {
   }
 });
 
-async function createHarness(targetVersion?: number): Promise<Harness> {
+async function createHarness(targetVersion?: number, storage?: Harness["storage"]): Promise<Harness> {
   const driver = targetDriver();
   let currentMs = Date.parse("2026-12-07T02:00:00.000Z");
   const clock = {
@@ -167,6 +177,7 @@ async function createHarness(targetVersion?: number): Promise<Harness> {
     trustedOrigins: ["http://prood.test"],
   });
   const app = createApp({
+    ...(storage && { attachmentStorage: storage }),
     workerService: createWorkerService(db, { now: () => clock.now() }),
     businessAppHttps: true,
     integrationBaseUrl: "https://prood.test",
@@ -180,6 +191,7 @@ async function createHarness(targetVersion?: number): Promise<Harness> {
   });
 
   const harness: Harness = {
+    ...(storage && { storage }),
     auth,
     driver,
     db,
@@ -264,6 +276,10 @@ async function callMcpTool(
 
   await grantTestClient(h.db.uow, "mcp-34-client");
   const server = createProodMcpServer({
+    ...(h.storage && { attachmentUseCases: createAttachmentUseCases({
+      uow: h.db.uow, idGenerator: createSystemIdGenerator(), clock: h.clock, storage: h.storage,
+    }) }),
+    knowledgeUseCases: createKnowledgeUseCases({ uow: h.db.uow, idGenerator: createSystemIdGenerator(), clock: h.clock }),
     resource: "http://prood.test/mcp",
     trustedOrigins: ["http://prood.test"],
     uow: h.db.uow,
@@ -352,8 +368,8 @@ async function callMcpTool(
 }
 
 describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () => {
-  async function businessAppFixture(visibility: "workspace" | "private" = "workspace", targetVersion?: number) {
-    const h = await createHarness(targetVersion);
+  async function businessAppFixture(visibility: "workspace" | "private" = "workspace", targetVersion?: number, storage?: Harness["storage"]) {
+    const h = await createHarness(targetVersion, storage);
     const admin = await signUpUser(h, "admin@example.com", "Admin", true);
     const actor = { actorType: "user", channel: "web", userId: admin.userId } as const;
     const ws = await api<CreateWorkspaceResponse>(h, admin.jar, "POST", "/api/v1/workspaces",
@@ -516,6 +532,268 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(await read(prod)).toMatchObject({ ok: true, data: { sourceLinks: [{ url: "https://crm.example/course/local" }] } });
   });
 
+  it("#199 5T checks workspace reads before and after joining", async () => {
+    const { h, admin, workspaceId, projectId } = await businessAppFixture();
+    const reader = await signUpUser(h, "reader@example.com", "Reader");
+    const ws = "/api/v1/workspaces/" + workspaceId;
+    const templates = ws + "/project-templates";
+    const created = await api<{ template: { id: string } }>(h, admin.jar, "POST", templates,
+      { name: "OnlyOwnerBlueprint", sourceProjectId: projectId, visibility: "private", includeTasks: false });
+    expect(created.status).toBe(201);
+    const id = created.data.template.id;
+    const versions = "/api/v1/project-templates/" + id + "/versions";
+    for (const [path, code] of [
+      [ws + "/members", 403], [ws + "/capacities", 404], [ws + "/custom-fields", 404],
+      [templates, 403], [versions, 404],
+    ] as const) {
+      expect((await api(h, admin.jar, "GET", path)).status, path).toBe(200);
+      const denied = await api(h, reader.jar, "GET", path);
+      expect(denied.status, path).toBe(code);
+      expect(JSON.stringify(denied.data)).not.toContain(admin.userId);
+      expect(JSON.stringify(denied.data)).not.toContain("OnlyOwnerBlueprint");
+    }
+    const tools = ["list_workspace_members", "get_workspace_member_availability"];
+    const read = (tool: string) => callMcpTool(h, reader.userId, "reader@example.com", tool, { workspaceId }, 81);
+    for (const tool of tools) {
+      const denied = await read(tool);
+      expect(denied, tool).toMatchObject({ isError: true, payload: { error: { status: 403 } } });
+      expect(JSON.stringify(denied.payload)).not.toContain(admin.userId);
+    }
+    expect((await api(h, admin.jar, "POST", ws + "/members", {
+      userId: reader.userId, role: "member",
+    })).status).toBe(201);
+    for (const tool of tools) {
+      const visible = await read(tool);
+      expect(visible.isError, tool).toBe(false);
+      expect(JSON.stringify(visible.payload)).toContain(admin.userId);
+    }
+    expect((await api(h, reader.jar, "GET", versions)).status).toBe(404);
+    for (const path of [ws + "/members", ws + "/capacities", ws + "/custom-fields"]) {
+      expect((await api(h, reader.jar, "GET", path)).status, path).toBe(200);
+    }
+    const shared = await api<{ template: { id: string } }>(h, admin.jar, "POST", templates,
+      { name: "SharedBlueprint", sourceProjectId: projectId, visibility: "workspace", includeTasks: false });
+    expect(shared.status).toBe(201);
+    const expected = [{ id: shared.data.template.id }];
+    expect(await api(h, reader.jar, "GET", templates)).toMatchObject({ status: 200, data: { templates: expected } });
+    const full = await callMcpTool(h, admin.userId, "admin@example.com", "list_templates", { workspaceId }, 82);
+    expect(full).toMatchObject({ isError: false, payload: { projectTemplates: expect.arrayContaining([expect.objectContaining({ id })]) } });
+    const limited = await read("list_templates");
+    expect(limited).toMatchObject({ isError: false, payload: { projectTemplates: expected } });
+    expect(JSON.stringify(limited.payload)).not.toContain(id);
+  });
+
+  it("#199 5T rechecks project membership for attachments, reactions, trash and worker inbox", async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "prood-read-attachments-"));
+    extraTempDirs.push(rootDir);
+    const { h, admin, workspaceId, projectId } = await businessAppFixture(
+      "private", undefined, createLocalFsAttachmentStorage({ rootDir }),
+    );
+    const reader = await signUpUser(h, "reader@example.com", "Reader");
+    const ws = "/api/v1/workspaces/" + workspaceId;
+    const project = "/api/v1/projects/" + projectId;
+    for (const parent of [ws, project]) {
+      expect((await api(h, admin.jar, "POST", parent + "/members", {
+        userId: reader.userId, role: "member",
+      })).status).toBe(201);
+    }
+    const create = async (title: string) => {
+      const result = await api<TaskResponse>(h, admin.jar, "POST", project + "/tasks", { title });
+      expect(result.status).toBe(201);
+      return result.data.task;
+    };
+    const task = await create("Current");
+    const deleted = await create("Trashed");
+    expect((await api(h, admin.jar, "DELETE",
+      `/api/v1/tasks/${deleted.id}?expectedVersion=${deleted.version}`)).status).toBe(200);
+    const form = new FormData();
+    form.set("workspaceId", workspaceId);
+    form.set("ownerType", "task");
+    form.set("ownerId", task.id);
+    form.set("file", new File(["sample"], "private.txt", { type: "text/plain" }));
+    const upload = await h.app.request("http://prood.test/api/v1/attachments", fixtureWrite("/api/v1/attachments", {
+      method: "POST", body: form, headers: { origin: "http://prood.test", cookie: admin.jar.toHeader(), "x-prood-upload": "1" },
+    }));
+    expect(upload.status).toBe(201);
+    const attachment = (await upload.json()).attachment;
+    const attachments = () => callMcpTool(h, reader.userId, "reader@example.com", "list_attachments",
+      { ownerType: "task", ownerId: task.id }, 83);
+    const trash = () => callMcpTool(h, reader.userId, "reader@example.com", "list_trash", { workspaceId }, 84);
+    const paths = [ws + "/projects/" + projectId + "/worker-inbox",
+      `/api/v1/tasks/${task.id}/reactions?workspaceId=${workspaceId}`];
+    for (const path of paths) expect((await api(h, reader.jar, "GET", path)).status, path).toBe(200);
+    expect(await attachments()).toMatchObject({ isError: false, payload: { attachments: [{ id: attachment.id }] } });
+    expect(await trash()).toMatchObject({ isError: false, payload: { items: [{ id: deleted.id }] } });
+    await h.db.uow.run(repos => repos.projects.deleteMembership(projectId, reader.userId));
+    for (const path of paths) expect((await api(h, reader.jar, "GET", path)).status, path).toBe(404);
+    const denied = await attachments();
+    expect(denied).toMatchObject({ isError: true, payload: { error: { status: 404 } } });
+    expect(JSON.stringify(denied.payload)).not.toContain(attachment.id);
+    expect(await trash()).toMatchObject({ isError: false, payload: { items: [] } });
+  });
+
+  it("#199 5S limits anonymous health, profile, bootstrap and replay responses to public fields", async () => {
+    const h = await createHarness();
+    const read = async (path: string) => {
+      const response = await h.app.request("http://prood.test" + path);
+      expect(response.status, path).toBe(200);
+      if (!path.endsWith("health") && path !== "/healthz") {
+        expect(response.headers.get("cache-control"), path).toContain("no-store");
+      }
+      return response.json();
+    };
+    const health = { status: "ok", dbDriver: h.driver };
+    expect(await read("/healthz")).toEqual(health);
+    expect(await read("/api/v1/health")).toEqual({
+      ...health, contractVersion: CONTRACT_VERSION, locale: "en", timestamp: h.clock.now().toISOString(),
+    });
+    const window = await h.db.uow.run(repos => repos.idempotency!.replayWindow!());
+    if (!window) throw new Error("Expected a replay window");
+    for (const initialized of [false, true]) {
+      if (initialized) await signUpUser(h, "owner@example.com", "Owner", true);
+      expect(await read("/api/v1/bootstrap/status")).toEqual({ contractVersion: CONTRACT_VERSION, initialized });
+      expect(await read("/api/v1/auth/profile")).toEqual({
+        contractVersion: CONTRACT_VERSION, profile: "standalone", localPasswordLoginEnabled: true,
+        oidcLoginPath: null, breakGlassEnabled: false, bootstrapRequired: !initialized,
+      });
+      const policy = await read("/api/v1/replay-policy");
+      expect(policy).toEqual({
+        format: "p1", generation: window.generation, serverTimeMs: expect.any(Number),
+        legacyCutoverMs: window.legacyCutoverMs, integrationCutoverMs: window.integrationCutoverMs ?? null,
+        workerCutoverMs: window.workerCutoverMs ?? null,
+      });
+      expect(Number.isSafeInteger(policy.serverTimeMs)).toBe(true);
+    }
+  });
+
+  it("#199 5R compares scoped lists for the same private project over HTTP and MCP", async () => {
+    const { h, admin, workspaceId, projectId } = await businessAppFixture("private");
+    const reader = await signUpUser(h, "lists@example.com", "Lists");
+    const ws = "/api/v1/workspaces/" + workspaceId;
+    expect((await api(h, admin.jar, "POST", ws + "/members", {
+      userId: reader.userId, role: "member",
+    })).status).toBe(201);
+    const project = "/api/v1/projects/" + projectId;
+    const task = await api<TaskResponse>(h, admin.jar, "POST", project + "/tasks", { title: "PrivateListItem" });
+    expect(task.status).toBe(201);
+    const taskRef = task.data.task.id;
+    const note = await api<{ note: { id: string } }>(h, admin.jar, "POST", ws + "/notes",
+      { projectId, title: "PrivateListItem" });
+    expect(note.status).toBe(201);
+    const noteId = note.data.note.id;
+    const taskPath = "/api/v1/tasks/" + taskRef;
+    for (const path of [
+      ...["members", "cycles", "views", "sections", "dependencies", "custom-fields", "triage", "messages",
+        "overview", "planning"].map(part => project + "/" + part),
+      ...["activity", "approvals", "comments", "followers", "dependencies", "github-links", "similar",
+        "timeline"].map(part => taskPath + "/" + part),
+      "/api/v1/notes/" + noteId + "/revisions",
+    ]) {
+      const allowed = await api(h, admin.jar, "GET", path);
+      expect.soft(allowed.status, path).toBe(200);
+      const denied = await api(h, reader.jar, "GET", path);
+      expect.soft(denied.status, path).toBe(404);
+      expect(JSON.stringify(denied.data)).not.toContain("PrivateListItem");
+    }
+    const query = "PrivateListItem";
+    for (const [suffix, target] of [
+      ["/projects", projectId], ["/notes?limit=1", noteId], ["/notes/search?q=" + query + "&limit=1", noteId],
+      ["/pages/suggest?q=" + query, noteId],
+    ] as const) {
+      const full = await api(h, admin.jar, "GET", ws + suffix);
+      const limited = await api(h, reader.jar, "GET", ws + suffix);
+      expect([full.status, limited.status], suffix).toEqual([200, 200]);
+      expect(JSON.stringify(full.data), suffix).toContain(target);
+      expect(JSON.stringify(limited.data), suffix).not.toContain(target);
+      expect(JSON.stringify(limited.data), suffix).not.toContain(query);
+    }
+    for (const [tool, args, target] of [
+      ["list_projects", { workspaceId }, projectId],
+      ["list_notes", { workspaceId, limit: 1 }, noteId],
+      ["search_notes", { workspaceId, query, limit: 1 }, noteId],
+      ["search_tasks", { workspaceId, query, limit: 1 }, taskRef],
+    ] as const) {
+      const full = await callMcpTool(h, admin.userId, "admin@example.com", tool, args, 73);
+      const limited = await callMcpTool(h, reader.userId, "lists@example.com", tool, args, 74);
+      expect([full.isError, limited.isError], tool).toEqual([false, false]);
+      expect(JSON.stringify(full.payload), tool).toContain(target);
+      expect(JSON.stringify(limited.payload), tool).not.toContain(target);
+      if (tool === "search_tasks") expect(limited.payload.items).toEqual([]);
+      else expect(JSON.stringify(limited.payload), tool).not.toContain(query);
+    }
+    const tools: [string, Record<string, unknown>][] = [
+      ["list_project_members", { projectId }],
+      ["list_project_views", { projectId }],
+      ["list_project_sections", { projectId }],
+      ["list_custom_fields", { projectId }],
+      ["list_triage_tasks", { projectId }],
+      ["list_note_revisions", { noteId }],
+      ["list_task_comments", { taskRef }],
+      ["list_task_approvals", { taskRef }],
+      ["list_task_activity", { taskRef }],
+      ["list_task_dependencies", { taskRef }],
+      ["list_task_github_links", { taskRef }],
+    ];
+    for (const [tool, args] of tools) {
+      const allowed = await callMcpTool(h, admin.userId, "admin@example.com", tool, args, 71);
+      expect.soft(allowed.isError, tool).toBe(false);
+      const denied = await callMcpTool(h, reader.userId, "lists@example.com", tool, args, 72);
+      expect.soft(denied, tool).toMatchObject({ isError: true, payload: { error: { status: 404 } } });
+      expect(JSON.stringify(denied.payload)).not.toContain("PrivateListItem");
+    }
+  });
+
+  it("#199 5Q isolates personal identities and private task and note details", async () => {
+    const { h, admin, projectId, workspaceId } = await businessAppFixture("private");
+    const member = await signUpUser(h, "reader@example.com", "Reader");
+    const base = "/api/v1/workspaces/" + workspaceId;
+    const asAdmin = (tool: string, args: Record<string, unknown>, id: number) =>
+      callMcpTool(h, admin.userId, "admin@example.com", tool, args, id);
+    const asReader = (tool: string, args: Record<string, unknown>, id: number) =>
+      callMcpTool(h, member.userId, "reader@example.com", tool, args, id);
+    for (const [call, user] of [[asAdmin, admin], [asReader, member]] as const) {
+      expect((await api(h, user.jar, "GET", "/api/v1/me")).data).toMatchObject({ user: { id: user.userId } });
+      expect(await call("whoami", {}, 61)).toMatchObject({ isError: false, payload: { userId: user.userId } });
+    }
+    expect(await asReader("get_my_profile", { workspaceId }, 60)).toMatchObject({
+      isError: true, payload: { error: { status: 403 } },
+    });
+    expect(await asReader("list_inbox", { workspaceId }, 62)).toMatchObject({
+      isError: true, payload: { error: { status: 403 } },
+    });
+    expect((await api(h, admin.jar, "POST", base + "/members", {
+      userId: member.userId, role: "member",
+    })).status).toBe(201);
+    expect(await asReader("list_inbox", { workspaceId }, 63)).toMatchObject({
+      isError: false, payload: { items: expect.any(Array) },
+    });
+    const task = await api<TaskResponse>(h, admin.jar, "POST", "/api/v1/projects/" + projectId + "/tasks",
+      { title: "Private task Q" });
+    expect(task.status).toBe(201);
+    const taskRef = task.data.task.id;
+    const note = await api<{ note: { id: string } }>(h, admin.jar, "POST", base + "/notes",
+      { projectId, title: "Private note Q" });
+    expect(note.status).toBe(201);
+    const noteId = note.data.note.id;
+    const path = "/api/v1/notes/" + noteId;
+    expect((await api(h, admin.jar, "PATCH", path, { expectedVersion: 1, title: "Private note Q2" })).status).toBe(200);
+    const history = await api<{ revisions: { id: string }[] }>(h, admin.jar, "GET", path + "/revisions");
+    const revision = history.data.revisions[0]!.id;
+    for (const url of [base + "/projects/" + projectId, base + "/tasks/" + taskRef, base + "/tasks/" + taskRef + "/worker",
+      path, path + "/revisions/" + revision]) {
+      expect((await api(h, admin.jar, "GET", url)).status, url).toBe(200);
+      const hidden = await api(h, member.jar, "GET", url);
+      expect(hidden.status, url).toBe(404);
+      expect(JSON.stringify(hidden.data)).not.toMatch(/Private (note|task) Q/);
+    }
+    for (const [tool, args] of [["get_note", { noteId }], ["get_task_recurrence", { taskRef }]] as const) {
+      expect((await asAdmin(tool, args, 64)).isError).toBe(false);
+      const hidden = await asReader(tool, args, 65);
+      expect(hidden).toMatchObject({ isError: true, payload: { error: { status: 404 } } });
+      expect(JSON.stringify(hidden.payload)).not.toMatch(/Private (note|task) Q/);
+    }
+  });
+
   it("limits business app source details to task readers and keeps private references out of other surfaces", async () => {
     const { h, admin, create, projectId, workspaceId } = await sourceLifecycleFixture("private");
     const task = await create("private");
@@ -566,6 +844,22 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(Object.keys(triage.data.sourceLinksByTask!)).toEqual([triage.data.tasks[0]!.id]);
     expect(triage.data.sourceLinksByTask![triage.data.tasks[0]!.id])
       .toMatchObject([{ appName: "CRM", appStatus: "active", purpose: source.purpose }]);
+    expect(triage.data.counts).toMatchObject({ pending: 2, totalQueue: 2 });
+    expect(triage.data.nextCursor).toBeTruthy();
+    const next = await api<import("@prood/contracts").TriageHttpResponse>(h, admin.jar, "GET",
+      "/api/v1/projects/" + projectId + "/triage?state=pending&limit=1&cursor=" + encodeURIComponent(triage.data.nextCursor!));
+    expect(next.status).toBe(200);
+    expect(next.data.tasks).toHaveLength(1);
+    expect(next.data.tasks[0]!.id).not.toBe(triage.data.tasks[0]!.id);
+    expect(next.data.nextCursor).toBeNull();
+    expect(next.data.counts).toEqual(triage.data.counts);
+    expect(Object.keys(next.data.sourceLinksByTask!)).toEqual([next.data.tasks[0]!.id]);
+    const second = await callMcpTool(h, admin.userId, "admin@example.com", "list_triage_tasks",
+      { projectId, state: "pending", limit: 1, cursor: triage.data.nextCursor }, 44);
+    expect(second).toMatchObject({ isError: false, payload: {
+      tasks: [{ id: next.data.tasks[0]!.id }], counts: triage.data.counts, nextCursor: null,
+    } });
+    expect(second.payload).not.toHaveProperty("sourceLinksByTask");
     const mcp = await callMcpTool(h, admin.userId, "admin@example.com", "list_triage_tasks", { projectId }, 43);
     expect(mcp.isError).toBe(false);
     expect(mcp.payload).not.toHaveProperty("sourceLinksByTask");
@@ -757,6 +1051,37 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(await h.db.kysely.selectFrom("business_app_requests").select("app_id").execute()).toEqual([]);
   });
 
+  it("#199 5P keeps management reads within the workspace", async () => {
+    const { h, admin, workspaceId, projectId } = await businessAppFixture();
+    const outside = await signUpUser(h, "outside-reads@example.com", "Outside");
+    expect((await api(h, outside.jar, "GET", "/api/v1/me")).status).toBe(200);
+    const ws = "/api/v1/workspaces/" + workspaceId + "/";
+    const project = "/api/v1/projects/" + projectId + "/";
+    for (const [path, status] of [
+      [ws + "invitations", 403],
+      [ws + "ai/executions", 404],
+      [ws + "notifications/deliveries", 404],
+      [ws + "workers", 403],
+      [ws + "workers/audit", 403],
+      [project + "github-webhook", 404],
+      [project + "github-webhook/deliveries", 404],
+    ] as const) {
+      expect((await api(h, admin.jar, "GET", path)).status, path).toBe(200);
+      const result = await api(h, outside.jar, "GET", path);
+      expect(result.status, path).toBe(status);
+      expect(JSON.stringify(result.data)).not.toContain(projectId);
+    }
+    expect((await api(h, admin.jar, "POST", ws + "members", {
+      userId: outside.userId, role: "member",
+    })).status).toBe(201);
+    for (const suffix of ["invitations", "workers", "workers/audit"]) {
+      expect((await api(h, outside.jar, "GET", ws + suffix)).status, suffix).toBe(403);
+    }
+    for (const suffix of ["ai/executions", "notifications/deliveries"]) {
+      expect((await api(h, outside.jar, "GET", ws + suffix)).status, suffix).toBe(200);
+    }
+  });
+
   const endpoint = "https://prood.test/api/integrations/v1/tasks";
   async function integration(h: Harness, token: string, body?: unknown, key = "key", suffix = "") {
     const response = await h.app.request(endpoint + suffix, {
@@ -842,7 +1167,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
   });
 
   it("#196 rolls back an integration write that expires during processing and audits only the denial", async () => {
-    const { h, register, projectId, ids } = await businessAppFixture();
+    const { h, register, projectId, workspaceId, ids } = await businessAppFixture();
     const { token } = await register("CRM");
     const { generation } = await h.db.kysely.selectFrom("replay_policy").selectAll().executeTakeFirstOrThrow();
     const key = "p1." + generation + "." + Date.now() + "." + crypto.randomUUID();
@@ -862,10 +1187,15 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         } },
       })) },
     });
+    const verifyExpiredWrite = await guardRejectedWrite(h.db, [...taskTargets, "task_source_links", "business_app_requests"], {
+      workspace_id: workspaceId, event_type: "business_app.operation.denied", channel: "api",
+      actor_user_id: null, target_id: projectId, reason_code: "REPLAY_EXPIRED",
+    });
     const res = await integration({ ...h, app }, token, { projectId, title: "Late", source }, key);
     expect(written).toBe(true);
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ code: "REPLAY_EXPIRED" });
+    await verifyExpiredWrite();
     for (const table of ["tasks", "task_source_links", "business_app_requests"] as const)
       expect(await h.db.kysely.selectFrom(table).selectAll().execute()).toEqual([]);
     expect(await h.db.kysely.selectFrom("outbox_events").select("event_type")
@@ -908,7 +1238,12 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const app = await register("CRM", ["task.read", "task.create"]);
     const body = { projectId, title: "Review", source };
     const denied = await register("Denied", ["task.read"]);
+    const verifyAccess = await guardRejectedWrite(h.db, [...taskTargets, "task_source_links", "business_app_requests"], {
+      workspace_id: workspaceId, event_type: "business_app.access.denied", channel: "api",
+      actor_user_id: null, target_id: projectId, reason_code: "FORBIDDEN",
+    });
     expect((await integration(h, denied.token, body)).status).toBe(403);
+    await verifyAccess();
     expect((await integration(h, "invalid", body)).status).toBe(401);
     expect((await integration(h, app.token, body, "")).status).toBe(400);
     const invalid = await integration(h, app.token, { ...body, description: "private" });
@@ -919,11 +1254,31 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const human = await api<TaskResponse>(h, admin.jar, "POST", "/api/v1/projects/" + projectId + "/tasks",
       { title: "Personal" });
     expect((await read(human.data.task.id)).status).toBe(404);
+    const grants = async () => (await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "business_app.access.allowed" && e.targetId === app.id && e.outcome === "succeeded");
+    const list = () => integration(h, app.token, undefined, "read", "?recordType=course&recordId=C-012");
+    expect(await (await list()).json()).toMatchObject({ items: [{ id }] });
+    const beforeRead = await grants();
     expect((await read(id)).status).toBe(200);
+    const afterRead = await grants();
+    expect(afterRead).toHaveLength(beforeRead.length + 1);
+    expect(afterRead.filter(e => !beforeRead.some(old => old.eventId === e.eventId))).toEqual([
+      expect.objectContaining({
+        actorType: "system", actorUserId: null, payload: expect.objectContaining({ actorAppId: app.id }),
+        action: "task.read", targetId: app.id, outcome: "succeeded", reasonCode: null,
+      }),
+    ]);
     expect((await work.manageBusinessApps(actor, workspaceId, { kind: "update", id: app.id,
       input: { expectedVersion: 2, projectIds: [] } })).ok).toBe(true);
     expect((await read(id)).status).toBe(404);
+    expect(await (await list()).json()).toEqual({ items: [], next: null });
+    const verifyReplay = await guardRejectedWrite(h.db, [...taskTargets, "task_source_links",
+      "business_app_requests", "issue_key_counters"], {
+      workspace_id: workspaceId, event_type: "business_app.access.denied", channel: "api",
+      actor_user_id: null, target_id: projectId, reason_code: "FORBIDDEN",
+    });
     expect((await integration(h, app.token, body)).status).toBe(404);
+    await verifyReplay();
     h.clock.advanceMs(60_000);
     for (let i = 0; i < 60; i++) expect((await read(id)).status).toBe(404);
     expect((await read(id)).status).toBe(429);
@@ -1002,24 +1357,53 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
   });
 
   it("orders integration source notifications without completing tasks or repeating activity", async () => {
-    const { h, register, projectId } = await businessAppFixture();
+    const { h, register, projectId, workspaceId } = await businessAppFixture();
     const own = await register("CRM", ["task.create", "task.source-state"]);
     const other = await register("Other", ["task.source-state"]);
     const { id } = await (await integration(h, own.token, { projectId, title: "Review", source })).json();
     const notify = (token: string, sourceVersion: number, sourceState = "resolved", purpose = source.purpose) =>
       integration(h, token, { recordId: source.recordId, recordType: source.recordType, purpose, sourceVersion,
         sourceState }, "notice", "/" + id + "/source-state");
+    const verifyDeniedSourceStatePost = await guardRejectedWrite(h.db, ["tasks", "task_source_links", "task_source_aliases", "business_app_requests"], {
+      workspace_id: workspaceId, event_type: "business_app.access.denied", channel: "api",
+      actor_user_id: null, target_id: other.id, reason_code: "FORBIDDEN",
+    });
     expect((await notify(other.token, 9)).status).toBe(404);
+    await verifyDeniedSourceStatePost();
     expect((await notify(own.token, 9, "resolved", "other")).status).toBe(404);
     const guard = () => guardRejectedWrite(h.db, [...taskTargets, "task_source_links"]);
     const missing = await guard();
     expect((await notify(own.token, 0)).status).toBe(400);
     await missing();
-    for (const response of [await notify(own.token, 2), await notify(own.token, 2),
-      await notify(own.token, 4, "deleted"), await notify(own.token, 3)]) {
+    const snapshot = async () => {
+      const { outbox_events, ...effects } = await mutationState(h.db, [...taskTargets, "task_source_links"]);
+      const events = await h.db.kysely.selectFrom("outbox_events")
+        .select(["event_id", "event_type", "target_id", "action", "outcome"]).orderBy("event_id").execute();
+      return { effects, events };
+    };
+    for (const [version, state, unchanged] of [
+      [2, "resolved", false], [2, "resolved", true], [4, "deleted", false], [3, "resolved", true],
+    ] as const) {
+      const before = unchanged ? await snapshot() : undefined;
+      const response = await notify(own.token, version, state);
+      expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ accepted: true });
+      if (before) {
+        // Accepted duplicates and older versions still record the access decision.
+        const after = await snapshot();
+        expect(after.effects).toEqual(before.effects);
+        const ids = new Set(before.events.map(e => e.event_id));
+        expect(after.events.filter(e => ids.has(e.event_id))).toEqual(before.events);
+        expect(after.events.filter(e => !ids.has(e.event_id))).toEqual([{
+          event_id: expect.any(String), event_type: "business_app.access.allowed", target_id: own.id,
+          action: "task.source-state", outcome: "succeeded",
+        }]);
+      }
     }
-    const conflicting = await guard();
+    const conflicting = await guardRejectedWrite(h.db, [...taskTargets, "task_source_links"], {
+      workspace_id: workspaceId, channel: "api", actor_user_id: null, target_id: own.id,
+      event_type: "business_app.access.denied", reason_code: "VERSION_CONFLICT",
+    });
     expect((await notify(own.token, 4, "resolved")).status).toBe(409);
     await conflicting();
     const race = await Promise.all([notify(own.token, 5), notify(own.token, 5, "deleted")]);
@@ -1032,6 +1416,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(activity).toHaveLength(race[0]!.status === 200 ? 4 : 2);
     expect(activity).toContainEqual({ event_type: "task.source.resolved", action: "task.source.resolved" });
     expect(activity).toContainEqual({ event_type: "task.source.deleted", action: "task.source.deleted" });
+    const sourceEvents = (await h.db.uow.run(r => r.outbox.listAll())).filter(e => e.targetId === id);
+    for (const eventType of ["task.source.resolved", "task.source.deleted"]) {
+      expect(sourceEvents).toContainEqual(expect.objectContaining({ eventType, outcome: "succeeded" }));
+    }
     const audit = await h.db.kysely.selectFrom("outbox_events").select("payload_json")
       .where("target_id", "=", id).where("event_type", "in", ["task.created", "task.source.deleted", "task.source.resolved"])
       .execute();
@@ -1432,7 +1820,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const body = { displayName: "Assistant", ownerId: admin.userId,
       expiresAt: new Date(h.clock.now().getTime() + 86400000).toISOString(),
       duties: [{ name: "Research", origins: [] }] };
+    const verifyDeniedRegisterPost = await guardWorkerDenial(h.db, "register", workspaceId, other.userId);
     expect((await api(h, other.jar, "POST", path + "/register", body)).status).toBe(403);
+    await verifyDeniedRegisterPost();
     const res = await api<{ id: string; duties: { id: string }[] }>(h, admin.jar, "POST", path + "/register", body);
     expect(res.status).toBe(201);
     const workerId = res.data.id;
@@ -1474,6 +1864,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     const created = await api<{ apps: { id: string }[] }>(h, admin.jar, "POST", path, {
       displayName: "CRM", origin: "https://crm.example", ownerId: admin.userId,
     });
+    expect(created.status).toBe(201);
+    expect(created.data.apps).toHaveLength(1);
     const id = created.data.apps[0]!.id;
     const dir = mkdtempSync(join(tmpdir(), "prood-secrets-"));
     const file = join(dir, "secret");
@@ -1506,9 +1898,19 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         });
       expect((await token(secret, "grant_type=client_credentials&scope=admin")).status).toBe(400);
       expect((await token(secret, undefined, { origin: "https://crm.example" })).status).toBe(400);
+      // The rate counter is expected to advance on rejection. No token or success event may be added.
+      const guardToken = (reason: string) => guardRejectedWrite(h.db,
+        ["business_apps", "business_app_credentials", "business_app_tokens", "business_app_requests"], {
+          workspace_id: workspaceId, event_type: "business_app.token.denied", channel: "api",
+          actor_user_id: null, target_id: id, reason_code: reason,
+        });
+      const verifyInvalid = await guardToken("INVALID_CLIENT");
       const invalid = await token("pas_" + "0".repeat(64));
       expect(invalid.status).toBe(401);
       expect(await invalid.json()).toEqual({ error: "invalid_client" });
+      expect(invalid.headers.get("cache-control")).toBe("no-store");
+      expect(invalid.headers.get("www-authenticate")).toBe('Basic realm="prood-integrations"');
+      await verifyInvalid();
       const ok = await token(secret);
       expect(ok.status).toBe(200);
       expect(ok.headers.get("cache-control")).toBe("no-store");
@@ -1516,12 +1918,21 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       const data = await ok.json() as { access_token: string; expires_in: number };
       expect(data.expires_in).toBe(300);
       expect(data.access_token.startsWith("pat_")).toBe(true);
+      expect(await h.db.kysely.selectFrom("outbox_events")
+        .select(["actor_type", "actor_user_id", "target_id", "outcome", "reason_code", "channel"])
+        .where("workspace_id", "=", workspaceId).where("event_type", "=", "business_app.token.issued")
+        .execute()).toEqual([{ actor_type: "system", actor_user_id: null, target_id: id,
+          outcome: "succeeded", reason_code: null, channel: "api" }]);
       const usage = await api(h, admin.jar, "GET", path);
       expect(usage.data).toMatchObject({ apps: [{
         lastUsedAt: h.clock.now().toISOString(), failures24h: 1,
       }] });
       for (let i = 0; i < 28; i++) expect((await token("wrong")).status).toBe(401);
+      const verifyLimited = await guardToken("RATE_LIMITED");
       const limited = await token(secret);
+      expect(limited.headers.get("cache-control")).toBe("no-store");
+      expect(await limited.json()).toEqual({ error: "rate_limited" });
+      await verifyLimited();
       expect(limited.status).toBe(429);
       expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
       const second = await api<{ apps: { id: string }[] }>(h, admin.jar, "POST", path, {
@@ -1681,8 +2092,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(second.data.apps[0]!.id).not.toBe(id);
     expect((await api(h, admin.jar, "PATCH", secondPath + "/" + id,
       { expectedVersion: 1, status: "deleted" })).status).toBe(404);
+    const verifyForeignAppEdit = await guardRejectedWrite(h.db, ["business_apps", "business_app_credentials", "business_app_tokens", "task_source_links"], null);
     expect((await api(h, other.jar, "PATCH", path + "/" + id,
       { expectedVersion: 1, status: "deleted" })).status).toBe(404);
+    await verifyForeignAppEdit();
     const patch = (body: unknown) => api<Response>(h, admin.jar, "PATCH", path + "/" + id, body);
     const missing = await guardRejectedWrite(h.db, ["business_apps"]);
     expect((await patch({ status: "deleted" })).status).toBe(400);
@@ -1735,6 +2148,20 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       role: "viewer",
     });
 
+    const outsider = await signUpUser(h, "outside-lifecycle@example.com", "Outsider");
+    const projectsPath = `/api/v1/workspaces/${wsId}/projects`;
+    expect((await api(h, outsider.jar, "GET", projectsPath)).status).toBe(403);
+    expect((await api(h, outsider.jar, "GET",
+      `/api/v1/workspaces/${wsId}/tasks/search?q=Alpha`)).status).toBe(403);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.search.denied" && e.actorUserId === outsider.userId))
+      .toEqual([expect.objectContaining({ targetId: wsId, outcome: "denied", reasonCode: "FORBIDDEN" })]);
+    const verifyProjectCreate = await guardRejectedWrite(h.db, projectTargets, {
+      workspace_id: wsId, event_type: "project.create.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: wsId, reason_code: "FORBIDDEN",
+    });
+    expect((await api(h, viewer.jar, "POST", projectsPath, { name: "Denied" })).status).toBe(403);
+    await verifyProjectCreate();
     const created = await api<ProjectResponse>(
       h,
       admin.jar,
@@ -1749,10 +2176,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(prj.projectStatus).toBeNull();
     expect(prj.version).toBe(1);
 
-    const projectGuard = () => guardRejectedWrite(h.db, [
-      ...taskTargets, "projects", "project_memberships", "project_statuses", "project_sections",
-      "project_view_tabs", "scheduled_jobs", "portfolio_projects", "user_favorites",
-    ]);
+    const projectGuard = () => guardRejectedWrite(h.db, projectTargets);
     const verifyMissing = await projectGuard();
     // Non-admin member cannot PATCH or archive workspace project (403)
     const missing = await api<ApiErrorResponse>(
@@ -1760,6 +2184,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     );
     expect(missing.status).toBe(400);
     await verifyMissing();
+    const verifyProjectUpdate = await guardRejectedWrite(h.db, projectTargets, {
+      workspace_id: wsId, event_type: "project.update.denied", channel: "web",
+      actor_user_id: member.userId, target_id: prj.id, reason_code: "FORBIDDEN",
+    });
     const memberPatch = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -1768,6 +2196,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       { expectedVersion: 1, name: "Hijack" },
     );
     expect(memberPatch.status).toBe(403);
+    await verifyProjectUpdate();
 
     // Closed DTO / invalid inputs return 400
     const badColor = await api<ApiErrorResponse>(
@@ -1831,6 +2260,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       { expectedVersion: 2, name: "Private Leak Test" },
     );
     expect(memberPrivatePatch.status).toBe(404);
+    expect((await api(h, member.jar, "GET", projectsPath + "/" + prj.id)).status).toBe(404);
 
     // Create a task before archiving
     const taskRes = await api<TaskResponse>(
@@ -1911,6 +2341,23 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     );
     expect(deleted.status).toBe(200);
     expect(deleted.data.deletedProjectId).toBe(prj.id);
+    const lifecycleEvents = await h.db.uow.run(repos => repos.outbox.listAll());
+    for (const [eventType, actorUserId, targetId] of [
+      ["project.list.denied", outsider.userId, wsId],
+      ["project.create.denied", viewer.userId, wsId],
+      ["project.read.denied", member.userId, prj.id],
+      ["project.update.denied", member.userId, prj.id],
+      ["project.created", admin.userId, prj.id],
+      ["project.updated", admin.userId, prj.id],
+      ["project.archived", admin.userId, prj.id],
+      ["project.restored", admin.userId, prj.id],
+      ["project.deleted", admin.userId, prj.id],
+    ] as const) {
+      const denied = eventType.endsWith(".denied");
+      expect(lifecycleEvents.some(e => e.eventType === eventType && e.actorUserId === actorUserId &&
+        e.targetId === targetId && e.outcome === (denied ? "denied" : "succeeded") &&
+        e.reasonCode === (denied ? "FORBIDDEN" : null)), eventType).toBe(true);
+    }
 
     // Make member a project member wouldn't expose deleted project; check viewer also sees nothing
     const viewerDeletedList = await api<ProjectListResponse>(
@@ -2146,6 +2593,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     expect(childTask.status).toBe(201);
 
     // Viewer cannot clone (403)
+    const verifyProjectClone = await guardRejectedWrite(h.db, projectTargets, {
+      workspace_id: wsId, event_type: "project.clone.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: src.id, reason_code: "FORBIDDEN",
+    });
     const viewerClone = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -2154,6 +2605,10 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       {},
     );
     expect(viewerClone.status).toBe(403);
+    await verifyProjectClone();
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "project.clone.denied" && e.targetId === src.id))
+      .toEqual([expect.objectContaining({ actorUserId: viewer.userId, outcome: "denied" })]);
 
     const clonedRes = await api<ProjectResponse>(
       h,
@@ -2293,7 +2748,9 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     await api(h, owner.jar, "PATCH", `/api/v1/projects/${a}`, { expectedVersion: 1, visibility: "private" });
     await api(h, owner.jar, "POST", `/api/v1/projects/${d}/archive`, { expectedVersion: 1 });
     expect((await read()).sidebarProjectIds).toEqual([b, c, extra]);
+    const verifyDeniedSidebarProjectOrderPost = await guardRejectedWrite(h.db, ["user_sidebar_project_order"], null);
     expect((await move(a, c)).status).toBe(404);
+    await verifyDeniedSidebarProjectOrderPost();
     expect((await move(b, d)).status).toBe(404);
     expect((await move(b, a, { scope: "favorites", expectedOrder: [a, b] })).status).toBe(404);
     expect((await move(extra, b, { expectedOrder: [b, c, extra] })).data.projectIds).toEqual([extra, b, c]);
@@ -2343,6 +2800,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
     ).data.task;
 
     // Non-member cannot favorite or record recent on private project (404, no existence leak)
+    const verifyDeniedFavoritesPut = await guardRejectedWrite(h.db, ["user_favorites"], null);
     expect(
       (
         await api<ApiErrorResponse>(
@@ -2354,6 +2812,8 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         )
       ).status,
     ).toBe(404);
+    await verifyDeniedFavoritesPut();
+    const verifyDeniedRecentsPost = await guardRejectedWrite(h.db, ["user_recent_items"], null);
     expect(
       (
         await api<ApiErrorResponse>(
@@ -2365,6 +2825,7 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
         )
       ).status,
     ).toBe(404);
+    await verifyDeniedRecentsPost();
 
     // Member favorites & records recent on open workspace project -> isolated from admin
     const addFavorite = () => api<UserFavoriteResponse>(h, member.jar, "PUT",
@@ -2398,6 +2859,12 @@ describe("Stage 5A PR 34 — Project Lifecycle, Clone, Favorites & Recents", () 
       `/api/v1/workspaces/${wsId}/me/favorites`,
     );
     expect(adminFavs.data.favorites).toHaveLength(0);
+
+    const adminHistory = await api<UserRecentListResponse>(
+      h, admin.jar, "GET", `/api/v1/workspaces/${wsId}/me/recents`,
+    );
+    expect(adminHistory.status).toBe(200);
+    expect(adminHistory.data.recents).toEqual([]);
 
     // Switching pubProj to private immediately revokes it from member's live favorites & recents
     // AND emits a payload-free workspace invalidation (`projectId: null`) to workspace subscribers

@@ -384,7 +384,7 @@ export function createDevFlowUseCases(
     repos: TransactionRepositories,
     actor: AuditActorContext,
     projectIdRaw: string,
-    opts?: { requireAdmin?: boolean; auditAction?: string },
+    opts: { requireAdmin?: boolean; auditAction: string },
   ): Promise<
     | { ok: true; project: ProjectRecord }
     | { ok: false; failure: Extract<WorkUseCaseResult<T>, { ok: false }> }
@@ -407,22 +407,22 @@ export function createDevFlowUseCases(
     if (!readAuthz.allowed) {
       return { ok: false, failure: fail(404, "NOT_FOUND", "error.notFound") };
     }
-    const writeAllowed = opts?.requireAdmin
+    const writeAllowed = opts.requireAdmin
       ? canManageProject(role)
       : canWriteProjectTasks(role);
     const writeAuthz = await evaluateProjectAuthz(repos, actor, project, {
-      resourceType: opts?.requireAdmin ? "project" : "task",
+      resourceType: opts.requireAdmin ? "project" : "task",
       resourceId: project.id,
       resourceVersion: project.version,
-      action: opts?.requireAdmin ? "admin" : "write",
+      action: opts.requireAdmin ? "admin" : "write",
       legacyAllowed: writeAllowed,
     });
     if (!writeAuthz.allowed) {
       await appendOutbox(repos, {
         workspaceId: project.workspaceId,
         projectId: project.id,
-        eventType: opts?.auditAction ? `${opts.auditAction}.denied` : "project.write.denied",
-        action: opts?.auditAction ?? "project.write",
+        eventType: `${opts.auditAction}.denied`,
+        action: opts.auditAction,
         outcome: "denied",
         actor,
         targetType: "project",

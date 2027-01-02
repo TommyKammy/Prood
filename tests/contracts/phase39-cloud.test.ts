@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -174,3 +175,65 @@ it("runs through the gateway without exposing model keys or replaying an interru
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it.each(["claim", "renew", "wait", "resume", "release", "result", "draft"])(
+  "rechecks withdrawn grants on a successful %s replay without repeating effects", async action => {
+    let calls = 0;
+    const f = await setup({}, {
+      aiSecretCipher: { async encrypt() { return "sealed"; }, async decrypt() { return "test-key-1234"; } },
+      llmGateway: {
+        async listCloudModels() { return ["gpt-6-luna", "deepseek-v4.1-flash"]; },
+        async completeChat(req) {
+          calls++;
+          return { model: req.model, content: "draft only", promptTokens: 10, completionTokens: 5,
+            totalTokens: 15, estimatedCostMicros: 9 };
+        },
+      },
+    });
+    const grant = { ...f.actor, dutyId: f.worker.duties[0]!.id, projectId: f.project.id };
+    if (action === "draft") {
+      const settings = await f.app.request(f.origin + "/api/v1/workspaces/" + f.workspaceId + "/ai/settings", {
+        method: "PATCH", headers: { cookie: "session=valid", origin: f.origin, "content-type": "application/json" },
+        body: JSON.stringify({ enabled: true, cloudKeys: { opencode: "test-key-1234" },
+          cloudRoutes: { worker: "opencode" }, monthlyBudgetMicros: 100000 }),
+      });
+      expect(settings.status).toBe(200);
+      await f.service.grant({ ...grant, expectedVersion: 2, operations: ["list", "claim", "renew", "result", "draft"] });
+    }
+    const job = await f.job();
+    const claim = await job.send("claim");
+    expect(claim.status).toBe(200);
+    const { claimId, version } = await claim.json();
+    const wait = { claimId, reason: "decision", reviewAt: new Date(f.clock.now().getTime() + 60000).toISOString() };
+    if (action === "resume") {
+      expect((await job.send("wait", wait)).status).toBe(200);
+      expect((await job.human({ action: "answer", assignmentId: job.assignmentId, claimId, answer: "go" })).status).toBe(200);
+    }
+    const body = action === "claim" ? {} : action === "wait" ? wait :
+      action === "release" ? { claimId, reason: "done" } :
+      action === "result" ? { claimId, baseVersion: version, summary: "draft only" } : { claimId };
+    const send = () => job.send(action, body, action);
+    if (action !== "claim") expect((await send()).status).toBe(200);
+    expect(calls).toBe(action === "draft" ? 1 : 0);
+    await f.service.grant({ ...grant, expectedVersion: action === "draft" ? 3 : 2, operations: [] });
+    const audit = () => f.sql.selectFrom("worker_audit").selectAll().orderBy("id").execute();
+    const before = await audit();
+    const verify = await guardRejectedWrite(f.db, [...taskTargets, "worker_assignments", "worker_operations",
+      "worker_results", "worker_grants", "ai_execution_logs", "workspace_ai_settings"]);
+    const replay = await send();
+    expect(replay.status).toBe(404);
+    expect(await replay.text()).not.toMatch(/description|claimId|currentState|answer|draft only|summary/);
+    await verify();
+    expect(calls).toBe(action === "draft" ? 1 : 0);
+    const after = await audit();
+    const ids = new Set(before.map(r => r.id));
+    expect(after.filter(r => ids.has(r.id))).toEqual(before);
+    const added = after.filter(r => !ids.has(r.id));
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatchObject({ worker_id: f.worker.id, duty_id: grant.dutyId,
+      workspace_id: f.workspaceId, operation: action, attempts: 1 });
+    expect(JSON.parse(added[0]!.details_json)).toMatchObject({
+      actor: "ai_worker", taskId: job.id, outcome: "denied", code: "NOT_FOUND",
+    });
+  },
+);

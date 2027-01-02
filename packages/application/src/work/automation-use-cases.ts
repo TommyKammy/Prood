@@ -4042,7 +4042,15 @@ export function createAutomationUseCases(
         const d = await repos.automation.intent(pr.workspaceId, effect.event, rule);
         if (!d) return fail(404, "NOT_FOUND", "error.notFound");
         const { task, authorized, currentCfValues, cfById } = await evaluate(repos, d);
-        if (!authorized || !task) return fail(403, "FORBIDDEN", "error.forbidden");
+        const denyDecision = async () => {
+          await appendOutbox(repos, {
+            workspaceId: pr.workspaceId, projectId: project, actor,
+            eventType: "automation.decide.denied", action: "automation.decide", outcome: "denied",
+            targetType: "project", targetId: project, reasonCode: "FORBIDDEN", payload: {},
+          });
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        };
+        if (!authorized || !task) return denyDecision();
         if (decision === "undo") {
           const actorUndoWriteAuthz = await evaluateProjectAuthz(
             repos,
@@ -4057,7 +4065,7 @@ export function createAutomationUseCases(
             },
           );
           if (!actorUndoWriteAuthz.allowed) {
-            return fail(403, "FORBIDDEN", "error.forbidden");
+            return denyDecision();
           }
         }
         const current = await repos.automation.receipt(pr.workspaceId, run);

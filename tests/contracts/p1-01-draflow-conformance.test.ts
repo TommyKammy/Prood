@@ -1,3 +1,4 @@
+import { createProodWorker } from "@prood/worker";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -475,8 +476,13 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
 
     // Advance clock to expire the remaining pending approvals (including req3).
     nowMs += 60_000;
-    const expiredCount = await workflowApprovals.runExpirySweep();
-    expect(expiredCount).toBe(2);
+    const expiry = (approvalExpiryEnabled: boolean) => createProodWorker({
+      uow: db.uow, clock, workflowApprovals, approvalExpiryEnabled,
+    });
+    expect(await expiry(false).runApprovalExpiryOnce()).toBe(0);
+    const enabled = expiry(true);
+    expect(await enabled.runApprovalExpiryOnce()).toBe(2);
+    expect(await enabled.runApprovalExpiryOnce()).toBe(0);
 
     // Realtime events must be persisted for requested, decided, and inbox.created,
     // and the realtimeHub must have been notified on commit.
@@ -885,6 +891,14 @@ describe(`P1-01 Prood unified inbox (D1), manual-path guard, and backup/restore 
     });
     cleanups.push(async () => unsub());
 
+    const rejectedExecution = await workflowApprovals.executeOperation({
+      tenantId: wsId, actor: "external-principal", commandId: "not-a-member",
+      operationId: raceOp.id, expectedRecordVersion: task2.data.task.version,
+    });
+    expect(rejectedExecution).toMatchObject({ status: "rejected", reason: "forbidden" });
+    expect(await db.uow.run(r => r.outbox.listAll())).toContainEqual(expect.objectContaining({
+      eventType: "operation.execute.denied", targetId: raceOp.id, outcome: "denied", reasonCode: "FORBIDDEN",
+    }));
     const raceOutcomes = await Promise.all([
       workflowApprovals.executeOperation({
         tenantId: wsId,

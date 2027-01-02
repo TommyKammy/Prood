@@ -377,6 +377,8 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
       schedulesEnabled: false,
       approvalExpiryEnabled: false,
     });
+    const disabled = createProodWorker({ uow: db.uow, clock, emailTransport: transport, emailEnabled: false });
+    expect((await disabled.runEmailNotificationsOnce()).claimed).toBe(0);
     const workerB = createProodWorker({
       uow: db.uow,
       workerId: "wrk_email_b",
@@ -419,6 +421,8 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
 
     const metrics = await workerA.getMetrics();
     expect(metrics.email?.sent).toBe(4);
+    expect((await db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "notification.email.sent" && e.outcome === "succeeded")).toHaveLength(4);
     expect(metrics.email?.pending).toBe(0);
   });
 
@@ -977,6 +981,10 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     expect(Array.isArray(deliveriesBody.deliveries)).toBe(true);
 
     // Non-admin member cannot record bounce -> 403
+    const verifyDeniedBouncesPost = await guardRejectedWrite(db, ["email_notifications", "user_notification_preferences"], {
+      workspace_id: workspaceId, event_type: "notification.bounce.record.denied", channel: "web",
+      actor_user_id: member.userId, target_id: workspaceId, reason_code: "FORBIDDEN",
+    }, "notification.bounce.record");
     const memberBounce = await app.request(
       `/api/v1/workspaces/${workspaceId}/notifications/bounces`,
       {
@@ -995,6 +1003,7 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
       },
     );
     expect(memberBounce.status).toBe(403);
+    await verifyDeniedBouncesPost();
 
     // Admin records hard bounce -> 200 and deliveryStopped becomes true
     const bounce = () => app.request(
@@ -1046,6 +1055,15 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
       (await adminReset.json()) as NotificationPreferencesResponse;
     expect(resetBody.preferences.deliveryStopped).toBe(false);
     expect(resetBody.preferences.bounceCount).toBe(0);
+    const notifications = await db.uow.run(r => r.outbox.listAll());
+    const forMember = (type: string) => notifications.filter(e => e.eventType === type && e.targetId === member.userId);
+    expect(forMember("notification.preferences.updated")).toContainEqual(
+      expect.objectContaining({ actorUserId: member.userId, outcome: "succeeded" }));
+    expect(forMember("notification.email.bounced")).toEqual(Array.from({ length: 2 }, () =>
+      expect.objectContaining({ actorUserId: admin.userId, outcome: "denied", reasonCode: "HARD_BOUNCE" })));
+    expect(forMember("notification.email.bounce.reset")).toEqual([
+      expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" }),
+    ]);
   });
 
   it("revalidates batch leases before each send so expired items reclaimed by another worker are never duplicate-sent", async () => {
@@ -1191,7 +1209,6 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     const authFailRes = await worker.runEmailNotificationsOnce();
     expect(authFailRes.bounced).toBe(0);
     expect(authFailRes.failed).toBe(1);
-
     const prefsAfter535 = await work.getNotificationPreferences(
       member,
       fx.workspaceId,
@@ -1299,6 +1316,12 @@ describe(`Stage 4 PR 25: Email notifications (${targetDb})`, () => {
     expect(sent).toHaveLength(2);
     expect(sent[1]!.text).toContain("Fresh digest item");
     expect(sent[1]!.text).not.toContain("Older digest item");
+    if (!d1.ok) throw new Error("Missing digest task");
+    const exhausted = await db.kysely.selectFrom("email_notifications").select("id")
+      .where("task_id", "=", d1.data.task.id).executeTakeFirstOrThrow();
+    expect((await db.uow.run(r => r.outbox.listByWorkspace(fx.workspaceId)))
+      .filter(e => e.eventType === "notification.email.failed" && e.targetId === exhausted.id))
+      .toEqual([expect.objectContaining({ outcome: "denied", reasonCode: "DELIVERY_EXHAUSTED" })]);
   });
 
   it("reconciles queued pending notifications when switching from immediate to digest mode", async () => {

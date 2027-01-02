@@ -88,3 +88,52 @@ it("requires full reruns of failed files and rejects skipped replacements", asyn
   retry.testResults[0]!.assertionResults[0]!.status = "skipped";
   expect(() => retrySuites(first, retry)).toThrow();
 });
+
+it("keeps review leads separate from acceptance and distinguishes public metadata from worker calls", async () => {
+  const { reviewQueue } = await load("control-review-queue");
+  const row = { category: "http-read", key: "GET /api/worker/v1/tasks", group: "success403" };
+  expect(reviewQueue([
+    row, { ...row, key: "GET /healthz", group: "unobserved" },
+    { ...row, key: "MCP get_task", category: "mcp-read", sameCase403: [{}] },
+    { ...row, key: "MCP update_task", category: "mcp-write", group: "noPairedSuccess" },
+    { ...row, key: "GET /api/v1/me", group: "oneDatabase" },
+    { ...row, key: "GET /api/v1/workspaces/:workspaceId/inbox", group: "successWithoutPaired403Or404" },
+  ]).map((r: { next: string }) => r.next)).toEqual([
+    "試験間照合", "公開仕様", "同一試験", "成功例", "観測確認", "拒否条件",
+  ]);
+  expect(reviewQueue([row])[0]).toMatchObject({ area: "AI担当者" });
+  expect(reviewQueue([row])[0]).not.toHaveProperty("contract");
+  expect(() => reviewQueue([row, row])).toThrow("Duplicate operation");
+  expect(() => reviewQueue([{ ...row, key: "GET /future" }])).toThrow("Review classification");
+});
+
+it("pairs bracketed DB suite names without merging different test titles", () => {
+  const { add, examples } = caseIndex();
+  for (const db of ["sqlite", "postgres"]) {
+    for (const status of [200, 403]) {
+      add("A", status, db, "a", `Suite [${db}] > case`);
+      add("B", status, db, "a", `Suite [${db}] > case [${db}]`);
+    }
+  }
+  expect(examples("A", 403)).toHaveLength(1);
+  expect(examples("B", 403)).toEqual([]);
+});
+
+it("requires a successful observation in each DB from the named operation tests", async () => {
+  const { linkedCalls } = await load("control-review-queue");
+  const { add, results } = linkedCalls([
+    ["A", "contracts/a", "handles %s", [], { parameter: "write", alsoFile: "contracts/b", also: ["accepts"] }],
+    ["B", "contracts/a", "handles read", []],
+  ]);
+  for (const db of ["sqlite", "postgres"]) {
+    add("A", 403, db, "tests/contracts/a.test.ts", "suite > handles write");
+    add("A", 200, db, "tests/contracts/b.test.ts", "suite > accepts");
+    add("B", 200, db, "tests/contracts/a.test.ts", "suite > handles write");
+    add("B", 200, db, "tests/contracts/b.test.ts", "suite > handles read");
+  }
+  add("B", 200, "sqlite", "tests/contracts/a.test.ts", "suite > handles read");
+  expect(results()).toMatchObject([
+    { key: "A", success: true, common: [403] },
+    { key: "B", success: false, postgres: [] },
+  ]);
+});

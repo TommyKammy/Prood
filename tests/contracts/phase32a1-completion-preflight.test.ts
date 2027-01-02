@@ -92,7 +92,10 @@ describe(`Phase 32-A1/A2 completion preflight and cutover (${driver})`, () => {
         expect(audit.every(row => row.action === "maintenance.completionBackfill" && row.actor_user_id === admin)).toBe(true);
         const committed = audit.filter(row => row.outcome === "succeeded");
         expect(committed.map(row => row.target_id).sort()).toEqual([root, child].sort());
-        expect(audit.some(row => row.reason_code === "STALE_REVIEW")).toBe(true);
+        expect(committed.every(row => row.event_type === "maintenance.completionBackfill.succeeded")).toBe(true);
+        expect(audit).toContainEqual(expect.objectContaining({
+          event_type: "maintenance.completionBackfill.denied", outcome: "denied", reason_code: "STALE_REVIEW",
+        }));
         for (const row of committed) {
           expect(row.project_id).toBe(project);
           expect(JSON.parse(row.payload_json)).toMatchObject({ changedFields: ["completedAt"], version: 2 });

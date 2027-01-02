@@ -1164,7 +1164,11 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
         undefined,
       ],
     ] as const) {
-      const verifyDenied = await guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"]);
+      const verifyDenied = await guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"], {
+        workspace_id: workspaceId, actor_user_id: viewer.userId, channel: "web",
+        event_type: method === "DELETE" ? "project.view_tab.delete.denied" : "project.view_tab.write.denied",
+        target_id: method === "POST" ? publicProject : tab.tab.id, reason_code: "FORBIDDEN",
+      });
       const denied = await api<ApiErrorResponse>(
         h,
         viewer.jar,
@@ -1269,6 +1273,9 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       { name: "SSE board renamed", expectedVersion: sseFirst.version },
     );
     expect(sseUpdated.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "project.view_tab.updated" && e.targetId === sseFirst.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     await memberSse.waitForFrame(
       (frame) => {
         const data = frame.data as { eventType?: string; projectId?: string };
@@ -1309,6 +1316,9 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
       `/api/v1/projects/${sseProject}/views/${sseCreated.tab.id}?expectedVersion=${sseCreated.tab.version}`,
     );
     expect(sseDeleted.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "project.view_tab.deleted" && e.targetId === sseCreated.tab.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     await memberSse.waitForFrame(
       (frame) => {
         const data = frame.data as { eventType?: string; projectId?: string };
@@ -1607,7 +1617,13 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     );
     expect(adminDeleted.isError).toBe(false);
 
-    const verifyViewer = await guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"]);
+    const guardView = (target: string, deleting = false) =>
+      guardRejectedWrite(h.db, ["project_view_tabs", "project_tab_settings"], {
+        workspace_id: workspaceId, actor_user_id: viewer.userId, channel: "mcp",
+        event_type: deleting ? "project.view_tab.delete.denied" : "project.view_tab.write.denied",
+        target_id: target, reason_code: "FORBIDDEN",
+      });
+    const verifyWriteDenied = await guardView(projectId);
     const viewerWrite = await mcp.callTool(
       "viewer-token",
       viewerSession,
@@ -1617,8 +1633,9 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     );
     expect(viewerWrite.isError).toBe(true);
     expect(viewerWrite.payload).toMatchObject({ error: { status: 403, code: "FORBIDDEN" } });
-    await verifyViewer();
+    await verifyWriteDenied();
 
+    const verifyUpdateDenied = await guardView(createdTab.id);
     const viewerUpdate = await mcp.callTool(
       "viewer-token",
       viewerSession,
@@ -1633,8 +1650,9 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     );
     expect(viewerUpdate.isError).toBe(true);
     expect(viewerUpdate.payload).toMatchObject({ error: { status: 403, code: "FORBIDDEN" } });
-    await verifyViewer();
+    await verifyUpdateDenied();
 
+    const verifyReorderDenied = await guardView(projectId);
     const viewerReorder = await mcp.callTool(
       "viewer-token",
       viewerSession,
@@ -1644,8 +1662,9 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     );
     expect(viewerReorder.isError).toBe(true);
     expect(viewerReorder.payload).toMatchObject({ error: { status: 403, code: "FORBIDDEN" } });
-    await verifyViewer();
+    await verifyReorderDenied();
 
+    const verifyDeleteDenied = await guardView(secondTab.id, true);
     const viewerDelete = await mcp.callTool(
       "viewer-token",
       viewerSession,
@@ -1655,7 +1674,7 @@ describe(`Stage 3 PR 21 preferences and view-tab contracts (${process.env.PROOD_
     );
     expect(viewerDelete.isError).toBe(true);
     expect(viewerDelete.payload).toMatchObject({ error: { status: 403, code: "FORBIDDEN" } });
-    await verifyViewer();
+    await verifyDeleteDenied();
 
     const deleted = await mcp.callTool(
       "member-token",

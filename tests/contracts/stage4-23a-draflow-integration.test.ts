@@ -957,6 +957,13 @@ describe(`Stage 4 PR 23a — Draflow Phase 9–10 integration & v26 schema (${ta
     });
 
     // HTTP route returns 422 HTTP_GRANT_DRIFT for unconfigured Draflow HTTP rule
+    const automationTargets = [
+      "automation_rules", "published_rule_revisions", "automation_checks", "automation_receipts",
+    ] as const;
+    const verifyDrift = await guardRejectedWrite(httpDb, automationTargets, {
+      workspace_id: httpWorkspaceId, event_type: "automation.rule.publish.denied", channel: "web",
+      actor_user_id: userSession.userId, target_id: null, reason_code: "http_grant_drift",
+    });
     const route422 = await fetch(
       `${httpBase}/api/v1/projects/${httpProjectId}/automation/ext_hook`,
       {
@@ -984,14 +991,13 @@ describe(`Stage 4 PR 23a — Draflow Phase 9–10 integration & v26 schema (${ta
       },
     );
     expect(route422.status).toBe(422);
+    await verifyDrift();
     const err422Body = (await route422.json()) as ApiErrorResponse;
     expect(err422Body.error.code).toBe("HTTP_GRANT_DRIFT");
     expect(err422Body.error.details?.driftKind).toBe("draflow_unconfigured");
 
     // HTTP route returns 409 VERSION_CONFLICT (distinct from 422) for stale revision
-    const verifyAutomation = await guardRejectedWrite(httpDb, [
-      "automation_rules", "published_rule_revisions", "automation_checks", "automation_receipts",
-    ]);
+    const verifyAutomation = await guardRejectedWrite(httpDb, automationTargets);
     const postRule = (body: object) => fetch(
       `${httpBase}/api/v1/projects/${httpProjectId}/automation/ext_hook`, {
         method: "POST",
@@ -1011,12 +1017,37 @@ describe(`Stage 4 PR 23a — Draflow Phase 9–10 integration & v26 schema (${ta
       expect((await postRule(body)).status).toBe(400);
       await verifyAutomation();
     }
+    const verifyConflict = await guardRejectedWrite(httpDb, automationTargets, {
+      workspace_id: httpWorkspaceId, event_type: "automation.rule.publish.denied", channel: "web",
+      actor_user_id: userSession.userId, target_id: null, reason_code: "revision_conflict",
+    });
     const route409 = await postRule({ ...publishRule, revision: 99 });
     expect(route409.status).toBe(409);
-    await verifyAutomation();
+    await verifyConflict();
     const err409Body = (await route409.json()) as ApiErrorResponse;
     expect(err409Body.error.code).toBe("VERSION_CONFLICT");
     expect(err409Body.error.currentVersion).toBe(0);
+
+    const ruleEvents = async () => (await httpDb.uow.run(repos => repos.outbox.listAll()))
+      .filter(e => e.projectId === httpProjectId && e.payload.rule === "ext_hook");
+    const beforePreview = await ruleEvents();
+    for (const op of ["preview", "check_grants"]) {
+      expect((await postRule({ ...publishRule, revision: 0, op })).status).toBe(200);
+      expect(await ruleEvents()).toEqual(beforePreview);
+    }
+    expect((await postRule({ ...publishRule, revision: 0 })).status).toBe(200);
+    expect((await postRule({ op: "stop", revision: 1 })).status).toBe(200);
+    const stopped = await ruleEvents();
+    for (const eventType of ["automation.rule.publish", "automation.rule.stop"]) {
+      expect(stopped.filter(e => e.eventType === eventType)).toEqual([
+        expect.objectContaining({ actorUserId: userSession.userId, outcome: "succeeded" }),
+      ]);
+    }
+    expect((await postRule({ op: "preview_resume", revision: 2 })).status).toBe(200);
+    expect(await ruleEvents()).toEqual(stopped);
+    expect((await postRule({ op: "resume", revision: 2 })).status).toBe(200);
+    expect((await ruleEvents()).filter(e => e.eventType === "automation.rule.resume"))
+      .toEqual([expect.objectContaining({ actorUserId: userSession.userId, outcome: "succeeded" })]);
 
     // 7. Verify v26 automation_* tables survive full encrypted backup/restore
     const key = {

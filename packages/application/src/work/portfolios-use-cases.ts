@@ -330,6 +330,7 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
   }
 
   async function setProjectsInTx(repos: TransactionRepositories, params: {
+    batch?: boolean;
     actor: AuditActorContext; workspaceId: string; portfolioId: string; input: unknown;
   }): Promise<WorkUseCaseResult<PortfolioResponse>> {
     if (!isValidEntityId("ptf", params.portfolioId)) {
@@ -387,10 +388,10 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         action: "portfolio.projects.update",
         outcome: "denied",
         actor: params.actor,
-        targetType: "portfolio",
-        targetId: existing.id,
+        targetType: params.batch ? "workspace" : "portfolio",
+        targetId: params.batch ? wsCtx.workspaceId : existing.id,
         reasonCode: "FORBIDDEN",
-        payload: { workspaceId: wsCtx.workspaceId, portfolioId: existing.id },
+        payload: params.batch ? {} : { workspaceId: wsCtx.workspaceId, portfolioId: existing.id },
       });
       return fail(403, "FORBIDDEN", "error.forbidden");
     }
@@ -568,7 +569,15 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
         if (!change) return { ok: true, data: { contractVersion: CONTRACT_VERSION, snapshot,
           review:await reviewFor(snapshot),latest: latest?.revision ?? 0, editable: editable && !version && !target.archivedAt } };
 
-        if (!editable) return denied();
+        if (!editable) {
+          await appendOutbox(repos, {
+            workspaceId: ws.workspaceId, projectId: null, actor,
+            eventType: "investment.save.denied", action: "investment.save", outcome: "denied",
+            targetType: "workspace", targetId: ws.workspaceId,
+            reasonCode: "FORBIDDEN", payload: {},
+          });
+          return denied();
+        }
         const body = change.body;
         if (!isPlainObject(body) || !validInvestment(body.plan) || !Number.isSafeInteger(body.revision)) return invalid();
         if (body.revision !== (latest?.revision ?? 0)) return conflict();
@@ -1203,9 +1212,18 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
       }
       return runWorkTx(trackedUow,async repos => {
         // Acquire portfolio locks in the same order for concurrent transfers.
+        let applied = false;
         for (const portfolioId of [...changes.keys()].sort()) {
-          const result = await setProjectsInTx(repos,{actor,workspaceId,portfolioId,input:changes.get(portfolioId)});
-          if (!result.ok) throw new RollbackWorkResultError(result);
+          const result = await setProjectsInTx(repos, {
+            actor, workspaceId, portfolioId, input: changes.get(portfolioId), batch: true,
+          });
+          if (!result.ok) {
+            // A workspace viewer is rejected before the first write. Commit just
+            // that receipt. Once any link was changed, failure must roll it all back.
+            if (!applied && result.status === 403) return result;
+            throw new RollbackWorkResultError(result);
+          }
+          applied = true;
         }
         return {ok:true,data:{contractVersion:CONTRACT_VERSION}};
       });
@@ -1774,10 +1792,10 @@ export function createPortfolioUseCases(runtime: WorkRuntime) {
             action: "user_capacity.update",
             outcome: "denied",
             actor: params.actor,
-            targetType: "user",
-            targetId: targetUserId,
+            targetType: "workspace",
+            targetId: wsCtx.workspaceId,
             reasonCode: "FORBIDDEN",
-            payload: { workspaceId: wsCtx.workspaceId, targetUserId },
+            payload: { workspaceId: wsCtx.workspaceId },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }

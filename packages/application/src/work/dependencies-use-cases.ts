@@ -318,6 +318,13 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               },
             );
             if (!anchorReadAuthz.allowed) {
+              await appendOutbox(repos, {
+                workspaceId: anchorProject.workspaceId, projectId: anchorProject.id,
+                eventType: "task.read.denied", action: "task.read", outcome: "denied",
+                actor, targetType: "task", targetId: anchorTask.id,
+                reasonCode: anchorReadAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+                payload: { projectId: anchorProject.id },
+              });
               return fail(404, "NOT_FOUND", "error.notFound");
             }
             const anchorWriteAuthz = await evaluateProjectAuthz(
@@ -718,6 +725,13 @@ export function createTaskDependencyUseCases(runtime: WorkRuntime) {
               },
             );
             if (!delAnchorReadAuthz.allowed) {
+              await appendOutbox(repos, {
+                workspaceId: anchorProject.workspaceId, projectId: anchorProject.id,
+                eventType: "task.read.denied", action: "task.read", outcome: "denied",
+                actor, targetType: "task", targetId: anchorTask.id,
+                reasonCode: delAnchorReadAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+                payload: { projectId: anchorProject.id },
+              });
               return fail(404, "NOT_FOUND", "error.notFound");
             }
             const delAnchorWriteAuthz = await evaluateProjectAuthz(

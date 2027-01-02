@@ -467,7 +467,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     const project = (await httpJson<ProjectResponse>(h.app, admin.jar, "POST",
       `/api/v1/workspaces/${ws.id}/projects`, { name: "Inventory", visibility: "workspace" })).data.project;
     const base = `/api/v1/projects/${project.id}`;
-    const cycle = { name: marker, startsOn: "2026-12-01", endsOn: "2026-12-14" };
+    const cycle = { name: marker, status: "active", startsOn: "2026-12-01", endsOn: "2026-12-14" };
     const created = await httpJson<ProjectCycleResponse>(h.app, admin.jar, "POST", base + "/cycles", cycle);
     expect(created.status).toBe(201);
     const path = "/cycles/" + created.data.cycle.id;
@@ -482,7 +482,12 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     ] as const;
     const inventory = readFileSync("docs/audit-inventory.md", "utf8");
     for (const [action, method, suffix, body] of requests) {
+      const verify = await guardRejectedWrite(h.db, [...cycleTargets, ...webhookTargets], {
+        workspace_id: ws.id, event_type: action + ".denied", actor_user_id: viewer.userId,
+        channel: "web", target_id: project.id, reason_code: "FORBIDDEN",
+      });
       const response = await httpJson(h.app, viewer.jar, method, base + suffix, body);
+      await verify();
       expect(response.status, action).toBe(403);
       const eventType = action + ".denied";
       expect(inventory).toContain("| `" + eventType + "` |");
@@ -492,6 +497,36 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       expect(rows[0]).toMatchObject({ action, outcome: "denied", actor_user_id: viewer.userId, target_id: project.id });
       expect(JSON.stringify(rows)).not.toMatch(/AuditInventoryMarker|inventory-viewer@example\.com/);
     }
+
+    const verifySuccess = async (action: string, target: string) => {
+      const rows = await h.db.kysely.selectFrom("outbox_events")
+        .select(["actor_user_id", "target_id", "event_type", "reason_code", "channel"])
+        .where("workspace_id", "=", ws.id).where("project_id", "=", project.id)
+        .where("action", "=", action).where("outcome", "=", "succeeded").execute();
+      expect(rows).toEqual([{ actor_user_id: admin.userId, target_id: target, event_type: action + "d",
+        reason_code: null, channel: "web" }]);
+    };
+    const current = created.data.cycle;
+    await verifySuccess("project.cycle.create", current.id);
+    const updated = await httpJson<ProjectCycleResponse>(h.app, admin.jar, "PATCH", base + path,
+      { expectedVersion: current.version, name: "Renamed" });
+    expect(updated.status).toBe(200);
+    await verifySuccess("project.cycle.update", current.id);
+    const completed = await httpJson<CompleteProjectCycleResponse>(h.app, admin.jar, "POST",
+      base + path + "/complete", { expectedVersion: updated.data.cycle.version });
+    expect(completed.status).toBe(200);
+    await verifySuccess("project.cycle.complete", current.id);
+    expect((await httpJson(h.app, admin.jar, "DELETE",
+      base + path + "?expectedVersion=" + completed.data.cycle.version)).status).toBe(200);
+    await verifySuccess("project.cycle.delete", current.id);
+    const hook = await httpJson<ProjectGithubWebhookResponse>(h.app, admin.jar, "PUT", base + "/github-webhook",
+      { repositoryFullName: "Acme/Fixture", enabled: false });
+    expect(hook.status).toBe(200);
+    const webhook = hook.data.webhook!;
+    await verifySuccess("project.github_webhook.update", webhook.id);
+    expect((await httpJson(h.app, admin.jar, "DELETE",
+      base + "/github-webhook?expectedVersion=" + webhook.version)).status).toBe(200);
+    await verifySuccess("project.github_webhook.delete", webhook.id);
   });
 
   it("creates and completes a cycle and decides triage through MCP with displayed versions", async () => {
@@ -837,6 +872,16 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     ).data.task;
 
     // Triage accept with status transition + assignment -> fires Draflow & enqueues task_assigned email
+    const observer = await signUp(h, "tr-observer@example.com", "Observer");
+    await addWorkspaceMember(h, ws.id, observer.userId, "viewer");
+    const verifyDeniedTriage = await guardRejectedWrite(h.db, cycleTargets, {
+      workspace_id: ws.id, actor_user_id: observer.userId, event_type: "task.triage.decide.denied",
+      target_id: pubPrj.id, reason_code: "FORBIDDEN", channel: "web",
+    });
+    expect((await httpJson(h.app, observer.jar, "POST",
+      `/api/v1/projects/${pubPrj.id}/triage/${tPending.id}/decide`,
+      { expectedVersion: tPending.version, decision: "accept" })).status).toBe(403);
+    await verifyDeniedTriage();
     const verifyTriage = await guardRejectedWrite(h.db, cycleTargets);
     expect((await httpJson(h.app, admin.jar, "POST",
       `/api/v1/projects/${pubPrj.id}/triage/${tPending.id}/decide`,
@@ -859,6 +904,9 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       },
     );
     expect(accepted.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.triage.decided" && e.targetId === tPending.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     expect(accepted.data.task.triageState).toBe("accepted");
     expect(accepted.data.task.statusId).toBe(progSt.id);
     expect(accepted.data.task.assigneeId).toBe(member.userId);
@@ -1099,7 +1147,7 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
         head: { ref: "feat/eng-1-webhook" },
       },
     });
-    const badSigRes = await h.app.request(`http://prood.test${webhook.webhookPath}`, {
+    const badSignature = () => h.app.request(`http://prood.test${webhook.webhookPath}`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -1109,7 +1157,9 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
       },
       body: prOpenPayload,
     });
-    expect(badSigRes.status).toBe(401);
+    expect((await badSignature()).status).toBe(401);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e => e.eventType === "github.webhook.signature_invalid"))
+      .toEqual([expect.objectContaining({ targetId: dbWh!.id, outcome: "denied", reasonCode: "INVALID_SIGNATURE" })]);
 
     // Oversized body (> 256 KiB) -> 413
     const hugeBody = "x".repeat(270_000);
@@ -1165,6 +1215,17 @@ describe(`Stage 5B PR 40 — Dev Flow contracts (${targetDriver()})`, () => {
     });
     expect(replayRes.status).toBe(200);
     expect(((await replayRes.json()) as GithubWebhookReceiveResponse).replayed).toBe(true);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "github.webhook.processed" && e.targetId === dbWh!.id))
+      .toEqual([expect.objectContaining({ outcome: "succeeded" })]);
+
+    const verifySignature = await guardRejectedWrite(h.db, [...taskTargets, "github_webhook_deliveries",
+      "project_github_webhooks", "task_github_links"], {
+      workspace_id: ws.id, actor_user_id: null, channel: "api", target_id: dbWh!.id,
+      event_type: "github.webhook.signature_invalid", reason_code: "INVALID_SIGNATURE",
+    });
+    expect((await badSignature()).status).toBe(401);
+    await verifySignature();
 
     // Same delivery_id + DIFFERENT payload -> 409 IDEMPOTENCY_CONFLICT
     const tamperedBody = JSON.stringify({

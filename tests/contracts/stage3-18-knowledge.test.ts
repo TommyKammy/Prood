@@ -340,6 +340,10 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
     const env = await setupEnv(harness);
 
     // 1. Viewer cannot create a note (403); outsider gets 404
+    const verifyViewerCreate = await guardRejectedWrite(harness.db, noteTargets, {
+      workspace_id: env.workspaceId, event_type: "note.create.denied", channel: "web",
+      actor_user_id: env.viewer.userId, target_id: null, reason_code: "FORBIDDEN",
+    });
     const viewerCreate = await harness.app.request(
       `http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`,
       fixtureWrite(`http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`, {
@@ -353,6 +357,7 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
       }),
     );
     expect(viewerCreate.status).toBe(403);
+    await verifyViewerCreate();
 
     const outsiderCreate = await harness.app.request(
       `http://prood.test/api/v1/workspaces/${env.workspaceId}/notes`,
@@ -447,6 +452,24 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
         { id: "b_img", type: "image", text: [], props: { src: att.url }, children: [] },
       ],
     });
+    const verifyViewerUpdate = await guardRejectedWrite(harness.db, noteTargets, {
+      workspace_id: env.workspaceId, event_type: "note.update.denied", channel: "web",
+      actor_user_id: env.viewer.userId, target_id: created.id, reason_code: "FORBIDDEN",
+    });
+    const viewerEdit = await harness.app.request(`http://prood.test/api/v1/notes/${created.id}`, {
+      method: "PATCH",
+      headers: { origin: "http://prood.test", cookie: env.viewer.jar.toHeader(), "content-type": "application/json" },
+      body: JSON.stringify({ title: "Restricted edit", expectedVersion: 1 }),
+    });
+    expect(viewerEdit.status).toBe(403);
+    await verifyViewerUpdate();
+    const viewerEvents = (await harness.db.uow.run(r => r.outbox.listAll()))
+      .filter(e => e.actorUserId === env.viewer.userId);
+    for (const [eventType, targetId] of [["note.create.denied", null], ["note.update.denied", created.id]]) {
+      expect(viewerEvents.filter(e => e.eventType === eventType)).toEqual([
+        expect.objectContaining({ targetId, reasonCode: "FORBIDDEN", outcome: "denied" }),
+      ]);
+    }
     const upA = await harness.app.request(`http://prood.test/api/v1/notes/${created.id}`, {
       method: "PATCH",
       headers: {
@@ -535,6 +558,14 @@ describe(`Stage 3 PR 18 Knowledge contracts (${process.env.PROOD_TEST_DB})`, () 
       { headers: { cookie: env.editorA.jar.toHeader() } },
     );
     expect(afterDelNote.status).toBe(404);
+    const noteEvents = await harness.db.uow.run(r => r.outbox.listAll());
+    for (const [eventType, actorUserId] of [
+      ["note.created", env.editorA.userId], ["note.updated", env.editorA.userId],
+      ["note.restored", env.memberB.userId], ["note.deleted", env.editorA.userId],
+    ] as const) {
+      expect(noteEvents.filter(e => e.eventType === eventType && e.targetId === created.id), eventType)
+        .toEqual([expect.objectContaining({ actorUserId, outcome: "succeeded" })]);
+    }
 
     // Note-owned attachment immediately returns 404 after note deletion!
     const afterDelAtt = await harness.app.request(`http://prood.test${att.url}`, {

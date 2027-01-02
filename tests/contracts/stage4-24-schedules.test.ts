@@ -442,6 +442,8 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
       retentionEnabled: false,
       approvalExpiryEnabled: false,
     });
+    const disabled = createProodWorker({ uow: db.uow, clock, schedulesEnabled: false });
+    expect(await disabled.runSchedulesOnce()).toBe(0);
     const processed = await worker.runSchedulesOnce();
     expect(processed).toBe(2);
 
@@ -468,6 +470,9 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     if (skipRuns.ok) {
       expect(skipRuns.data.runs).toHaveLength(1);
       expect(skipRuns.data.runs[0]!.status).toBe("skipped");
+      expect((await db.uow.run(r => r.outbox.listAll())).filter(e =>
+        e.eventType === "schedule.job.skipped" && e.targetId === skipJob.data.job.id))
+        .toEqual([expect.objectContaining({ outcome: "succeeded", reasonCode: "misfire_skip" })]);
     }
 
     // Both jobs advanced next_run_at to 05:00:00Z
@@ -803,6 +808,20 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     });
 
     // Viewer cannot create (403), can list (200)
+    async function guardViewerDenial(action: "schedule.create" | "schedule.update" | "schedule.delete") {
+      const verify = await guardRejectedWrite(db, ["scheduled_jobs", "scheduled_job_runs"], {
+        workspace_id: fx.workspaceId, event_type: "schedule.job.denied", channel: "web",
+        actor_user_id: httpViewer.userId, target_id: fx.projectId, reason_code: "FORBIDDEN",
+      });
+      return async () => {
+        await verify();
+        const receipts = await db.kysely.selectFrom("outbox_events").select("target_type")
+          .where("actor_user_id", "=", httpViewer.userId).where("event_type", "=", "schedule.job.denied")
+          .where("action", "=", action).where("target_id", "=", fx.projectId).execute();
+        expect(receipts).toEqual([{ target_type: "project" }]);
+      };
+    }
+    const verifyViewerCreate = await guardViewerDenial("schedule.create");
     const viewerPost = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules`,
       {
@@ -821,6 +840,7 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
       },
     );
     expect(viewerPost.status).toBe(403);
+    await verifyViewerCreate();
 
     const viewerList = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules`,
@@ -874,6 +894,18 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     expect(stalePatch.status).toBe(409);
     await verifyCreatedJob();
 
+    const verifyViewerUpdate = await guardViewerDenial("schedule.update");
+    const viewerUpdate = await app.request(
+      `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json", origin: "http://localhost:3000", cookie: httpViewer.cookie },
+        body: JSON.stringify({ expectedVersion: createdJob.version, enabled: false }),
+      },
+    );
+    expect(viewerUpdate.status).toBe(403);
+    await verifyViewerUpdate();
+
     const okPatch = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}`,
       {
@@ -887,6 +919,20 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
       },
     );
     expect(okPatch.status).toBe(200);
+    const jobEvents = await db.uow.run(r => r.outbox.listAll());
+    for (const eventType of ["schedule.job.created", "schedule.job.updated"]) {
+      expect(jobEvents.filter(e => e.eventType === eventType && e.targetId === createdJob.id))
+        .toEqual([expect.objectContaining({ actorUserId: httpAdmin.userId, outcome: "succeeded" })]);
+    }
+
+    const outside = await signUp("outside-24@example.com", "Outside");
+    for (const suffix of ["", "/" + createdJob.id + "/runs"]) {
+      const path = "/api/v1/projects/" + fx.projectId + "/schedules" + suffix;
+      expect((await app.request(path, { headers: { cookie: httpViewer.cookie } })).status).toBe(200);
+      const hidden = await app.request(path, { headers: { cookie: outside.cookie } });
+      expect(hidden.status).toBe(404);
+      expect(await hidden.text()).not.toContain(createdJob.id);
+    }
 
     const runsRes = await app.request(
       `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}/runs`,
@@ -915,6 +961,13 @@ describe(`Stage 4 PR 24 scheduled jobs & schedule trigger engine (${targetDb})`,
     expect(await stale.json()).toMatchObject({ error: { code: "VERSION_CONFLICT" } });
     expect(await events()).toHaveLength(0);
     const version = ((await okPatch.json()) as ScheduledJobResponse).job.version;
+    const verifyViewerDelete = await guardViewerDenial("schedule.delete");
+    const viewerDelete = await app.request(
+      `/api/v1/projects/${fx.projectId}/schedules/${createdJob.id}?expectedVersion=${version}`,
+      { method: "DELETE", headers: { origin: "http://localhost:3000", cookie: httpViewer.cookie } },
+    );
+    expect(viewerDelete.status).toBe(403);
+    await verifyViewerDelete();
     const results = await Promise.all([1, 2].map(() => remove(`?expectedVersion=${version}`)));
     expect(results.filter(r => r.status === 200)).toHaveLength(1);
     expect([404, 409]).toContain(results.find(r => r.status !== 200)?.status);

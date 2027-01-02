@@ -1,3 +1,4 @@
+import { guardWorkerDenial } from "./rejected-write.js";
 import { it, expect } from "vitest";
 import { setup } from "./worker-job-harness.js";
 
@@ -73,7 +74,9 @@ it.each(["permission", "credential"])("37-E rejects a stale choice after loss of
       .where("operation", "=", "result")
       .execute();
   else await f.sql.deleteFrom("worker_credentials").where("duty_id", "=", dutyId).execute();
+  const verifyDeniedWorkerPost = await guardWorkerDenial(f.db, "assign", f.workspaceId, f.adminId, a.id);
   expect((await a.assign()).status).toBe(403);
+  await verifyDeniedWorkerPost();
   expect(await (await f.results(a.id)).json()).toMatchObject({ current: null, duties: [] });
 });
 

@@ -253,11 +253,15 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     const now = "2026-12-01T12:00:00.000Z";
     const marker = "D1_PRIVATE_MARKER";
     const taskId = ids.next("tsk");
-    const record = (eventType: string) => ({
+    const actorId = ids.next("usr");
+    await db.uow.run(repos => repos.users.create({
+      id: actorId, email: "audit@example.com", displayName: "Audit fixture", createdAt: now,
+    }));
+    const record = (eventType: string, outcome: "succeeded" | "denied" = "succeeded") => ({
       id: ids.next("out"), eventId: ids.next("evt"), schemaVersion: OUTBOX_SCHEMA_VERSION,
-      workspaceId: null, projectId: null, eventType, action: "test.update", outcome: "succeeded",
-      actorUserId: null, actorType: "user", channel: "web", targetType: "task", targetId: taskId,
-      reasonCode: null, occurredAt: now,
+      workspaceId: null, projectId: null, eventType, action: "test.update", outcome,
+      actorUserId: actorId, actorType: "user", channel: "web", targetType: "task", targetId: taskId,
+      reasonCode: outcome === "denied" ? "FORBIDDEN" : null, occurredAt: now,
       payload: {
         taskId, taskVersion: 7, changes: { title: marker, body: marker, [marker]: marker },
         email: marker + "@example.org", displayName: marker, token: marker, message: marker,
@@ -270,11 +274,14 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       throw new Error("rollback snapshot");
     })).rejects.toThrow("rollback snapshot");
     expect(await db.kysely.selectFrom("business_event_data").select("event_id").execute()).toEqual([]);
+    // Synthetic storage/dispatch contract, independent of which actions emit these outcomes.
+    const inputs = types.flatMap(type => [record(type), record(type, "denied")]);
+    const expected = new Map(inputs.map(input => [input.eventId, input]));
     await db.uow.run(async repos => {
-      for (const type of types) await repos.outbox.append(record(type));
+      for (const input of inputs) await repos.outbox.append(input);
     });
     const rows = await db.kysely.selectFrom("outbox_events").selectAll().execute();
-    const expectedTypes = [...types].sort();
+    const expectedTypes = inputs.map(input => input.eventType).sort();
     expect(rows.map(row => row.event_type).sort()).toEqual(expectedTypes);
     for (const row of rows) {
       expect(JSON.stringify(row), row.event_type).not.toMatch(/D1_PRIVATE_MARKER|192\.0\.2\.44/);
@@ -282,14 +289,25 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     }
     // Keep checking every type even when the inventory outgrows one worker batch.
     const claimedTypes: string[] = [];
-    while (claimedTypes.length < types.length) {
+    while (claimedTypes.length < inputs.length) {
       const claimed = await db.uow.run(repos => repos.outbox.claimNext!({
         leaseOwner: "audit-test", nowIso: now, leaseExpiresAt: "2026-12-01T12:01:00.000Z", limit: 100,
       }));
       expect(claimed.length).toBeGreaterThan(0);
       expect(JSON.stringify(claimed)).not.toMatch(/D1_PRIVATE_MARKER|192\.0\.2\.44/);
-      claimedTypes.push(...claimed.map(event => event.eventType));
+      for (const event of claimed) {
+        const input = expected.get(event.eventId);
+        expect(input).toBeDefined();
+        expect(event).toMatchObject({
+          eventType: input!.eventType, actorUserId: actorId, actorType: "user", targetId: taskId,
+          targetType: "task", action: "test.update", channel: "web",
+          outcome: input!.outcome, reasonCode: input!.reasonCode,
+        });
+        expected.delete(event.eventId);
+        claimedTypes.push(event.eventType);
+      }
     }
+    expect(expected.size).toBe(0);
     expect(claimedTypes.sort()).toEqual(expectedTypes);
     const business = await db.kysely.selectFrom("business_event_data").selectAll().execute();
     expect(business.some(row => row.snapshot_json.includes(marker))).toBe(true);
@@ -708,10 +726,20 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     ]);
 
     // 2. Non-member of private project gets 404 on child/grandchild subtask & 403 on write
+    const verifyHidden = await guardRejectedWrite(db, taskTargets, {
+      workspace_id: wksA, event_type: "task.read.denied", actor_user_id: otherMember.userId,
+      channel: "web", target_id: childTask.id, reason_code: "FORBIDDEN",
+    });
     const nonMemberReadSubtask = await harness.request(`/api/v1/tasks/${childTask.id}`, {
       cookieHeader: otherMember.jar.toHeader(),
     });
     expect(nonMemberReadSubtask.status).toBe(404);
+    await verifyHidden();
+    const missing = await harness.request("/api/v1/tasks/tsk_missing", {
+      cookieHeader: otherMember.jar.toHeader(),
+    });
+    expect(missing.status).toBe(404);
+    expect(await nonMemberReadSubtask.json()).toEqual(await missing.json());
 
     // 3. Viewer can read open project task, is denied writing on open project with 403
     const viewerReadOpen = await harness.request(`/api/v1/tasks/${openTask.id}`, {
@@ -719,7 +747,10 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     });
     expect(viewerReadOpen.status).toBe(200);
 
-    const verifyCreateDenied = await guardRejectedWrite(db, taskTargets);
+    const verifyCreateDenied = await guardRejectedWrite(db, taskTargets, {
+      workspace_id: wksA, event_type: "task.create.denied", actor_user_id: viewer.userId,
+      channel: "web", target_id: openProj.id, reason_code: "FORBIDDEN",
+    });
     const viewerCreateOpen = await harness.request(
       `/api/v1/projects/${openProj.id}/tasks`,
       {
@@ -734,7 +765,10 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     );
 
     await verifyCreateDenied();
-    const verifyUpdateDenied = await guardRejectedWrite(db, taskTargets);
+    const verifyUpdateDenied = await guardRejectedWrite(db, taskTargets, {
+      workspace_id: wksA, event_type: "task.update.denied", actor_user_id: viewer.userId,
+      channel: "web", target_id: openTask.id, reason_code: "FORBIDDEN",
+    });
     const viewerUpdateOpen = await harness.request(`/api/v1/tasks/${openTask.id}`, {
       method: "PATCH",
       cookieHeader: viewer.jar.toHeader(),
@@ -759,8 +793,13 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     expect(crossWsRead.status).toBe(404);
 
     // 5. Entry-level auth failures on Web and MCP record outbox events
+    const verifyAnonymous = await guardRejectedWrite(db, taskTargets, {
+      workspace_id: null, event_type: "auth.failed", actor_user_id: null,
+      channel: "web", target_id: null, reason_code: "UNAUTHORIZED",
+    });
     const unauthWebRes = await harness.request(`/api/v1/projects/${openProj.id}/tasks`);
     expect(unauthWebRes.status).toBe(401);
+    await verifyAnonymous();
 
     const badLoginRes = await harness.request("/api/auth/sign-in/email", {
       method: "POST",
@@ -1488,6 +1527,9 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
         )
       ).status,
     ).toBe("denied");
+    expect((await db.uow.run(r => r.outbox.listByWorkspace(workspace)))
+      .filter(e => e.eventType === "automation.denied" && e.payload.rule === matched.rule))
+      .toContainEqual(expect.objectContaining({ action: "automation.prepare", outcome: "denied" }));
     await db.kysely
       .deleteFrom("workspace_memberships")
       .where("workspace_id", "=", workspace)
@@ -1751,6 +1793,9 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
       project: project.id, revision: args[5],
     };
     const beforeLookup = await db.uow.run((r) => r.outbox.listByWorkspace(workspace));
+    expect(beforeLookup).toContainEqual(expect.objectContaining({
+      eventType: "task.manual", targetId: task.id, actorUserId: owner.userId, outcome: "succeeded",
+    }));
     expect(await w.lookupBusinessReceipt(lookup)).toEqual({ status: "review" });
     expect(await w.lookupBusinessReceipt({ ...lookup, revision: 2 })).toEqual({ status: "conflict" });
     expect(await w.lookupBusinessReceipt({ ...lookup, run: "different" })).toEqual({ status: "conflict" });
@@ -1828,10 +1873,30 @@ describe(`Work items, authorization & versioned outbox (${targetDb})`, () => {
     await w.updateTask(actor, task.id, { assigneeId: owner.userId });
     expect((await w.executeAutomation(...delayed)).status).toBe("skipped");
     await w.updateTask(actor, task.id, { assigneeId: null });
+    const kept = await start();
+    expect((await w.executeAutomation(...kept)).status).toBe("applied");
+    for (let i = 0; i < 2; i++) {
+      expect((await w.decideAutomation(actor, project.id, "assign", kept[3], "keep")).ok).toBe(true);
+    }
+    expect((await events()).filter(e => e.eventType === "automation.keep" && e.targetId === task.id))
+      .toEqual([expect.objectContaining({ outcome: "succeeded", actorUserId: owner.userId })]);
+    await w.updateTask(actor, task.id, { assigneeId: null });
     const fresh = await start();
     expect((await w.executeAutomation(...fresh, false, () => false)).status).toBe("canceled");
     expect((await w.executeAutomation(...fresh, true)).status).toBe("review");
     expect((await w.executeAutomation(...fresh)).status).toBe("applied");
+    const automationEvents = await events();
+    for (const [eventType, run] of [["automation.skipped", delayed[3]], ["automation.applied", fresh[3]]]) {
+      expect(automationEvents.filter(e => e.eventType === eventType && e.payload.run === run), eventType)
+        .toEqual([expect.objectContaining({ actorUserId: owner.userId, outcome: "succeeded" })]);
+    }
+    expect(automationEvents).toContainEqual(expect.objectContaining({
+      eventType: "automation.prepared", payload: expect.objectContaining({ rule: "legacy" }), outcome: "succeeded",
+    }));
+    expect(automationEvents).toContainEqual(expect.objectContaining({
+      eventType: "automation.review", targetId: task.id, outcome: "succeeded",
+      payload: expect.objectContaining({ run: fresh[3] }),
+    }));
     const viewer = await h.signUpUser("observer@example.com", "Observer");
     await db.uow.run(async (r) => {
       const createdAt = new Date().toISOString();

@@ -1,3 +1,4 @@
+import { guardRejectedWrite, approvalTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -484,6 +485,24 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     );
     const writeMcp = await harness.connectMcpClient(writeOAuth.accessToken);
 
+    const foreignOAuth = await harness.issueOAuthAccessToken(foreign.jar, MCP_WRITE_SCOPE);
+    const foreignClient = await harness.connectMcpClient(foreignOAuth.accessToken);
+    const verifyForeignChange = await guardRejectedWrite(db, approvalTargets, {
+      workspace_id: wsId, event_type: "changeSet.request.denied", channel: "api",
+      actor_user_id: foreign.userId, target_id: tasks[0]!.id, reason_code: "FORBIDDEN",
+    });
+    const refused = await foreignClient.callTool({
+      name: "request_task_change_set",
+      arguments: { workspaceId: wsId, idempotencyKey: "foreign-change-set",
+        changes: [{ taskId: tasks[0]!.id, dueOn: "2027-04-20" }] },
+    });
+    expect(refused.isError).toBe(true);
+    await verifyForeignChange();
+    const audit = () => db.uow.run(repos => repos.outbox.listByWorkspace(wsId));
+    expect((await audit()).filter(e => e.eventType === "changeSet.request.denied")).toEqual([
+      expect.objectContaining({ actorUserId: foreign.userId, outcome: "denied", reasonCode: "FORBIDDEN" }),
+    ]);
+
     // Invalid requests: duplicate task, empty array, 21 items -> error, nothing queued
     const dupRes = await writeMcp.callTool({
       name: "request_task_change_set",
@@ -811,6 +830,13 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     expect(await adapter.commands.execute({ ...command, input: { changed: true } }, signal()))
       .toEqual({ status: "refused", reason: "conflict" });
 
+    const events = await audit();
+    expect(events.filter(e => e.eventType === "changeSet.requested")).toEqual([
+      expect.objectContaining({ actorUserId: requester.userId, targetId: opId, outcome: "succeeded" }),
+    ]);
+    expect(events.filter(e => e.eventType === "task.changeSetApplied" && e.outcome === "succeeded")
+      .map(e => e.targetId).sort()).toEqual(tasks.map(t => t.id).sort());
+
     // Verify all 5 tasks updated atomically and subjectContentVersion bumped
     const afterTasks = await db.uow.run(async (repos) =>
       Promise.all(tasks.map((t) => repos.tasks.findById(t.id))),
@@ -961,9 +987,19 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     expect(JSON.parse(denied[0]!.payload_json)).toEqual({
       schemaVersion: 1, workspaceId: wsId, actorUserId: outsider.userId, operationId: opId,
     });
+    const revoked = await db.kysely.deleteFrom("workspace_memberships")
+      .where("workspace_id", "=", wsId).where("user_id", "=", requester.userId).executeTakeFirst();
+    expect(Number(revoked.numDeletedRows)).toBe(1);
+    const verifyRevoked = await guardRejectedWrite(db, approvalTargets, {
+      workspace_id: wsId, event_type: "changeSet.request.denied", channel: "api",
+      actor_user_id: requester.userId, target_id: tasks[0]!.id, reason_code: "FORBIDDEN",
+    });
+    const rejected = await writeMcp.callTool({ name: "request_task_change_set", arguments: callArgs });
+    expect(rejected.isError).toBe(true);
+    await verifyRevoked();
   });
 
-  it.each(["assignee", "due date", "due date reverted"] as const)("refuses the entire approved change set after a change to %s", async (change) => {
+  it.each(["assignee", "due date", "due date reverted", "membership"] as const)("refuses the entire approved change set after a change to %s", async (change) => {
     const { client: db } = await createIsolatedDb();
     const clock = { now: () => new Date(Date.UTC(2027, 4, 1, 9, 0, 0, 0)) };
     const ids = createSystemIdGenerator();
@@ -1066,6 +1102,13 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     );
     if (created.status !== "created") throw new Error("expected created");
 
+    if (change === "membership") {
+      expect(await approvals.cancelApprovalByActor({ workspaceId: wsId, actorUserId: appId,
+        requestId: created.requestId })).toEqual({ status: "denied", reason: "forbidden" });
+      expect(await approvals.cancelOperation({ tenantId: wsId, actor: appId, operationId: op.id,
+        commandId: "wrong-requester", reason: "withdrawn" })).toMatchObject({ status: "rejected", reason: "forbidden" });
+      expect(await port.query(created.requestId, signal())).toMatchObject({ status: "pending" });
+    }
     const cancel = new AbortController();
     const canceled = createDraflowHostAdapter({
       uow: db.uow, idGenerator: ids, clock,
@@ -1086,7 +1129,9 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
     expect(answer).toMatchObject({ status: "accepted", result: "approved" });
     const first = t1.data.task;
     const second = t2.data.task;
-    if (change === "assignee") {
+    if (change === "membership") {
+      await db.uow.run(repos => repos.memberships.deleteByWorkspaceAndUser(wsId, reqId));
+    } else if (change === "assignee") {
       expect((await work.updateTask(reqActor, second.id, {
         assigneeId: reqId, expectedVersion: second.version,
       })).ok).toBe(true);
@@ -1118,6 +1163,20 @@ describe(`I1b-04 Agent Change Set & U-02 Contracts (${targetDb})`, () => {
       { type: "apply", commandId: "apply-stale", operationId: op.id, input: {} },
       signal(),
     );
+    if (change === "membership") {
+      expect(outcome).toEqual({ status: "refused", reason: "forbidden" });
+      const denied = await db.uow.run(repos => repos.outbox.listByWorkspace(wsId));
+      for (const [eventType, actorUserId] of [
+        ["approval.cancel.denied", appId], ["operation.cancel.denied", appId],
+        ["approval.operation.execute.denied", reqId],
+      ]) {
+        expect(denied.filter(e => e.eventType === eventType)).toEqual([
+          expect.objectContaining({ actorUserId, reasonCode: "FORBIDDEN", outcome: "denied" }),
+        ]);
+      }
+      expect(await taskState()).toEqual(before);
+      return;
+    }
     expect(outcome).toEqual({ status: "refused", reason: "stale_subject" });
 
     expect(await taskState()).toEqual(before);

@@ -277,6 +277,36 @@ writeFileSync(${JSON.stringify(restoredCapture)}, readFileSync(inputFile));
     expect(readFileSync(restoredCapture, "utf8")).toBe(
       "PGDMP-FAKE-CUSTOM-ARCHIVE-BODY",
     );
+
+    // Exercise the actual CLI parsers with the same isolated pg_dump/pg_restore doubles.
+    const env = {
+      PATH: process.env.PATH, DATABASE_URL: url, PROOD_OPERATOR_ID: "usr_01j00000000000000000000000",
+      PROOD_MAINTENANCE_AUDIT_DIR: createTempDir("prood-pg-journal-"),
+    };
+    const output: string[] = [];
+    const deps = { env, writeLine: (line: string) => output.push(line) };
+    const path = join(dir, "cli.bak");
+    const keyFile = join(dir, "cli.key");
+    const rotate = () => writeFileSync(keyFile, randomBytes(32).toString("hex"), { mode: 0o600 });
+    rotate();
+    const backup = ["backup", "postgres", "--output", path, "--pg-dump-bin", dumpShim];
+    expect(await runBackupCli(backup, deps)).toBe(1);
+    expect(output.at(-1)).toMatch(/encryption is required by default/i);
+    expect(existsSync(path)).toBe(false);
+    expect(await runBackupCli([...backup, "--key-file", keyFile], deps)).toBe(0);
+    expect(isEncryptedBackupBytes(readFileSync(path))).toBe(true);
+
+    rmSync(restoredCapture);
+    const restore = ["restore", "postgres", "--input", path, "--pg-restore-bin", restoreShim,
+      "--key-file", keyFile, "--no-finalize"];
+    const original = readFileSync(keyFile);
+    rotate();
+    expect(await runRestoreCli(restore, deps)).toBe(1);
+    expect(existsSync(restoredCapture)).toBe(false);
+    writeFileSync(keyFile, original);
+    expect(await runRestoreCli(restore, deps)).toBe(0);
+    expect(JSON.parse(output.at(-1)!)).toMatchObject({ restored: true, finalized: false });
+    expect(readFileSync(restoredCapture, "utf8")).toBe("PGDMP-FAKE-CUSTOM-ARCHIVE-BODY");
   });
 });
 

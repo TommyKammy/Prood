@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { fixtureWrite } from "../fixture-submission.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -333,6 +334,9 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
       });
     });
 
+    expect((await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
+      cookieHeader: admin2.jar.toHeader(),
+    })).status).toBe(403);
     // 1. Workspace settings permissions
     const memberReadWs = await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
       cookieHeader: member1.jar.toHeader(),
@@ -343,15 +347,23 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
         .devProjectsEnabled,
     ).toBe(false);
 
+    const memberSettings = (await (await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
+      cookieHeader: member1.jar.toHeader(),
+    })).json() as { settings: { updatedAt: string } }).settings;
+    const devTargets = ["workspace_settings", "projects", "issue_key_namespaces",
+      "issue_key_prefixes", "issue_key_counters", "task_issue_keys"] as const;
+    const verifySettings = await guardRejectedWrite(db, devTargets, {
+      workspace_id: wks1, event_type: "workspace.settings.update.denied", channel: "web",
+      actor_user_id: member1.userId, target_id: wks1, reason_code: "FORBIDDEN",
+    });
     const memberPatchWs = await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
       method: "PATCH",
       cookieHeader: member1.jar.toHeader(),
       json: {
-        expectedUpdatedAt: (await (await harness.request(`/api/v1/workspaces/${wks1}/settings`, {
-          cookieHeader: member1.jar.toHeader(),
-        })).json() as { settings: { updatedAt: string } }).settings.updatedAt, devProjectsEnabled: true },
+        expectedUpdatedAt: memberSettings.updatedAt, devProjectsEnabled: true },
     });
     expect(memberPatchWs.status).toBe(403);
+    await verifySettings();
 
     // 2. Create general projects + existing root/subtask tasks BEFORE enabling dev projects
     const devProjRes = await harness.request(`/api/v1/workspaces/${wks1}/projects`, {
@@ -427,6 +439,10 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     });
     expect(enableWsRes.status).toBe(200);
 
+    const verifyEnable = await guardRejectedWrite(db, devTargets, {
+      workspace_id: wks1, event_type: "project.dev_enable.denied", channel: "web",
+      actor_user_id: member1.userId, target_id: platformProj.id, reason_code: "FORBIDDEN",
+    });
     const memberEnableRes = await harness.request(
       `/api/v1/projects/${platformProj.id}/dev-settings/enable`,
       {
@@ -436,6 +452,7 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
       },
     );
     expect(memberEnableRes.status).toBe(403);
+    await verifyEnable();
 
     // 5. Enable dev project: normalizes prefix, defaults startStatusId to In Progress, backfills all 3 existing tasks (root + inherited subtask + root2)
     const enableProjRes = await harness.request(
@@ -537,6 +554,22 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
 
     // 7. Prefix rename preserves branchName (`prd-7`) while changing display key (`CORE-7`) and reserving old prefix `PRD`
     const doneStatus = platformProj.statuses.find((s) => s.category === "done")!;
+    const devPath = `/api/v1/projects/${platformProj.id}/dev-settings`;
+    const visibleSettings = await harness.request(devPath, { cookieHeader: member1.jar.toHeader() });
+    expect(visibleSettings.status).toBe(200);
+    expect(((await visibleSettings.json()) as ProjectDevSettingsResponse).dev).toMatchObject({
+      namespaceId: enabledBody.dev.namespaceId, prefix: "PRD",
+    });
+    expect((await harness.request(devPath, { cookieHeader: admin2.jar.toHeader() })).status).toBe(404);
+    const verifyDevSettings = await guardRejectedWrite(db, devTargets, {
+      workspace_id: wks1, event_type: "project.dev_settings.update.denied", channel: "web",
+      actor_user_id: member1.userId, target_id: platformProj.id, reason_code: "FORBIDDEN",
+    });
+    expect((await harness.request(devPath, {
+      method: "PATCH", cookieHeader: member1.jar.toHeader(),
+      json: { expectedUpdatedAt: enabledBody.dev.updatedAt, prefix: "DENY" },
+    })).status).toBe(403);
+    await verifyDevSettings();
     const renameRes = await harness.request(
       `/api/v1/projects/${platformProj.id}/dev-settings`,
       {
@@ -548,6 +581,24 @@ describe(`Dev settings & issue key issuance (${targetDb})`, () => {
     expect(renameRes.status).toBe(200);
     const renamed = (await renameRes.json()) as ProjectDevSettingsResponse;
     expect(renamed.dev?.prefix).toBe("CORE");
+    const audits = await db.uow.run(repos => repos.outbox.listAll());
+    for (const [eventType, actorUserId, targetId] of [
+      ["workspace.settings.read.denied", admin2.userId, wks1],
+      ["workspace.settings.updated", admin1.userId, wks1],
+      ["workspace.settings.update.denied", member1.userId, wks1],
+      ["project.dev_enable.denied", member1.userId, platformProj.id],
+      ["project.dev_settings.read.denied", admin2.userId, platformProj.id],
+      ["project.dev_settings.update.denied", member1.userId, platformProj.id],
+      ["project.dev_enabled", admin1.userId, platformProj.id],
+      ["project.dev_settings.updated", admin1.userId, platformProj.id],
+    ] as const) {
+      const denied = eventType.endsWith(".denied");
+      expect(audits.filter(e => e.eventType === eventType && e.actorUserId === actorUserId &&
+        e.targetId === targetId), eventType).toEqual([expect.objectContaining({
+          workspaceId: eventType === "workspace.settings.read.denied" ? null : wks1,
+          outcome: denied ? "denied" : "succeeded", reasonCode: denied ? "FORBIDDEN" : null,
+        })]);
+    }
     expect(renamed.dev?.branchPrefix).toBe("prd");
     expect(renamed.dev?.oldPrefixes).toEqual(["PRD"]);
     expect(renamed.dev?.startStatusId).toBe(doneStatus.id);

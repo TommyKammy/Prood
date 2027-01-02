@@ -44,8 +44,8 @@ jobs:
   control-contracts:
     name: authorization contracts and branches (SQLite, PostgreSQL 18)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    services:
+    timeout-minutes: 30
+    services: &control-services
       postgres:
         image: postgres:18-alpine
         env:
@@ -85,6 +85,36 @@ jobs:
             coverage/control-summary.json
             coverage/controls-*/assessment.json
             coverage/controls-*/coverage-summary.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # Trace hooks run separately from V8 coverage. Give each suite its own
+  # runner and database so their runtimes do not share one timeout.
+  control-evidence:
+    name: rejection and replay evidence (SQLite, PostgreSQL 18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services: *control-services
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Verify paired rejection and success evidence
+        shell: bash
+        run: |
+          mkdir -p coverage
+          node scripts/run-rejection-evidence.mjs | tee coverage/rejection-summary.json
+        env:
+          DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: control-evidence
+          path: coverage/rejection-summary.json
           if-no-files-found: error
           retention-days: 7
 

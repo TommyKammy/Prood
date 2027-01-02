@@ -274,7 +274,7 @@ async function createWorkspace(
   jar: CookieJar,
   name: string,
   timezone = "UTC",
-): Promise<string> {
+): Promise<WorkspaceId> {
   const res = await api<CreateWorkspaceResponse>(h, jar, "POST", "/api/v1/workspaces", {
     name,
     timezone,
@@ -585,6 +585,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       api<TaskFollowerMutationResponse>(h, admin.jar, "POST", followers, { userId: member.userId }));
     expect([added.status, repeated.status]).toEqual([200, 200]);
     expect(added.data.followers.filter(f => f.userId === member.userId)).toHaveLength(1);
+    const listed = await api<{ followers: { userId: string }[] }>(h, admin.jar, "GET", followers);
+    expect(listed.status).toBe(200);
+    expect(listed.data.followers.filter(f => f.userId === member.userId)).toHaveLength(1);
     const [removed, duplicate] = await raceOneEvent(h.db, "task.followers.updated", () =>
       api<TaskFollowerMutationResponse>(h, admin.jar, "DELETE", followers + "/" + member.userId));
     expect([removed.status, duplicate.status]).toEqual([200, 200]);
@@ -598,6 +601,12 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const [undo, again] = await raceOneEvent(h.db, "task.reaction.updated", () =>
       api<TaskReactionMutationResponse>(h, member.jar, "DELETE", base + "/reactions/rocket"));
     expect([undo.status, again.status]).toEqual([200, 200]);
+    const actions = (await h.db.uow.run(r => r.outbox.listAll())).filter(e => e.targetId === task.id);
+    for (const [actorUserId, reactionCount] of [[admin.userId, 1], [member.userId, 2]] as const) {
+      const byActor = actions.filter(e => e.actorUserId === actorUserId && e.outcome === "succeeded");
+      expect(byActor.filter(e => e.eventType === "task.followers.updated")).toHaveLength(2);
+      expect(byActor.filter(e => e.eventType === "task.reaction.updated")).toHaveLength(reactionCount);
+    }
     expect(undo.data).toMatchObject({ reacted: false, reactions: [{ emoji: "rocket", count: 1, reactedByMe: false }] });
   });
 
@@ -660,6 +669,10 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(listRes.data.comments[0]!.id).toBe(comment.id);
 
     // Viewer can read but never write comments.
+    const verifyCommentCreate = await guardRejectedWrite(h.db, [...taskTargets, "task_comments", "task_comment_reactions"], {
+      workspace_id: ws1, event_type: "task.comment.create.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: publicTask.id, reason_code: "FORBIDDEN",
+    });
     const viewerCreate = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -668,6 +681,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       { body: "viewer comment" },
     );
     expect(viewerCreate.status).toBe(403);
+    await verifyCommentCreate();
     expect(viewerCreate.data.error.code).toBe("FORBIDDEN");
 
     // Non-members and foreign-workspace task refs are indistinguishable from missing.
@@ -695,6 +709,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/tasks/${privateTask.id}/comments`,
     );
     expect(memberPrivateRead.status).toBe(404);
+    for (const route of ["activity", "timeline", "approvals"]) {
+      expect((await api(h, member.jar, "GET", `/api/v1/tasks/${privateTask.id}/${route}`)).status).toBe(404);
+    }
     expect(memberPrivateRead.raw).not.toContain("CLASSIFIED_COLLAB_TASK");
 
     // Private mentions only resolve for explicit private-project members.
@@ -804,6 +821,10 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     );
     expect(memberComment.status).toBe(201);
     const memberCommentId = memberComment.data.comment.id;
+    const verifyCommentUpdate = await guardRejectedWrite(h.db, [...taskTargets, "task_comments", "task_comment_reactions"], {
+      workspace_id: ws1, event_type: "task.comment.update.denied", channel: "web",
+      actor_user_id: outsider.userId, target_id: publicTask.id, reason_code: "FORBIDDEN",
+    });
     const outsideEdit = await api<ApiErrorResponse>(
       h,
       outsider.jar,
@@ -812,6 +833,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       { body: "Hijacked", expectedVersion: 1 },
     );
     expect(outsideEdit.status).toBe(403);
+    await verifyCommentUpdate();
+    const verifyCommentDelete = await guardRejectedWrite(h.db, [...taskTargets, "task_comments", "task_comment_reactions"], {
+      workspace_id: ws1, event_type: "task.comment.delete.denied", channel: "web",
+      actor_user_id: outsider.userId, target_id: publicTask.id, reason_code: "FORBIDDEN",
+    });
     const outsideDelete = await api<ApiErrorResponse>(
       h,
       outsider.jar,
@@ -819,6 +845,34 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/tasks/${publicTask.id}/comments/${memberCommentId}`,
     );
     expect(outsideDelete.status).toBe(403);
+    await verifyCommentDelete();
+    expect((await api(h, member.jar, "GET",
+      `/api/v1/tasks/${privateTask.id}/timeline/submissions/sub_never_seen`)).status).toBe(404);
+    const verifyPriority = await guardRejectedWrite(h.db, [...taskTargets, "user_task_priorities"], {
+      workspace_id: ws1, event_type: "task.priority.denied", channel: "web",
+      actor_user_id: member.userId, target_id: privateTask.id, reason_code: "FORBIDDEN",
+    });
+    expect((await api(h, member.jar, "PUT",
+      `/api/v1/workspaces/${ws1}/my-tasks/${privateTask.id}/priority`,
+      { priority: "high", expectedPriority: null })).status).toBe(404);
+    await verifyPriority();
+    const auditRows = await h.db.uow.run(repos => repos.outbox.listByWorkspace(ws1));
+    for (const [eventType, actorUserId, targetId] of [
+      ["task.comment.create.denied", viewer.userId, publicTask.id],
+      ["task.comment.read.denied", member.userId, privateTask.id],
+      ["task.activity.read.denied", member.userId, privateTask.id],
+      ["task.approval.read.denied", member.userId, privateTask.id],
+      ["task.timeline.read.denied", member.userId, privateTask.id],
+      ["task.comment.update.denied", outsider.userId, publicTask.id],
+      ["task.comment.delete.denied", outsider.userId, publicTask.id],
+      ["task.timeline.submission.read.denied", member.userId, privateTask.id],
+      ["task.priority.denied", member.userId, privateTask.id],
+    ] as const) {
+      expect(auditRows.filter(e => e.eventType === eventType && e.actorUserId === actorUserId &&
+        e.targetId === targetId), eventType).toEqual([expect.objectContaining({
+          outcome: "denied", reasonCode: "FORBIDDEN",
+        })]);
+    }
 
     const deletePath = `/api/v1/tasks/${publicTask.id}/comments/${memberCommentId}`;
     const verifyBeforeDelete = await guardRejectedWrite(h.db, commentTargets);
@@ -838,6 +892,15 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     });
     expect(del.status).toBe(200);
     expect(del.data.comment.deletedAt).not.toBeNull();
+    const commentEvents = await h.db.uow.run(r => r.outbox.listAll());
+    for (const [eventType, targetId, actorUserId] of [
+      ["task.comment.created", idem1.data.comment.id, admin.userId],
+      ["task.comment.updated", comment.id, admin.userId],
+      ["task.comment.deleted", memberCommentId, member.userId],
+    ] as const) {
+      expect(commentEvents.filter(e => e.eventType === eventType && e.targetId === targetId), eventType)
+        .toEqual([expect.objectContaining({ actorUserId, outcome: "succeeded" })]);
+    }
     const afterDelete = await api<TaskCommentListResponse>(
       h,
       admin.jar,
@@ -969,6 +1032,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws1}/inbox/${unreadItem!.id}/read`,
     );
     expect(markRead.status).toBe(200);
+    const inboxEvents = await h.db.uow.run(r => r.outbox.listAll());
+    for (const eventType of ["inbox.created", "inbox.updated"]) {
+      expect(inboxEvents.filter(e => e.eventType === eventType && e.targetId === unreadItem!.id), eventType)
+        .toEqual([expect.objectContaining({ outcome: "succeeded" })]);
+    }
 
     const memberUpdated = await memberSse.waitForFrame(
       (frame) => {
@@ -1076,6 +1144,10 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       schemaVersion: 1, actorUserId, workspaceId: ws, taskId: task.id, projectId: project,
     });
     const initial = await snapshot();
+    const verifyViewerRequest = await guardRejectedWrite(h.db, approvalTargets, {
+      workspace_id: ws, event_type: "task.approval.request.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: task.id, reason_code: "FORBIDDEN",
+    });
     const viewerRequest = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -1084,6 +1156,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       { note: "viewer request", approverUserId: member.userId },
     );
     expect(viewerRequest.status).toBe(403);
+    await verifyViewerRequest();
 
     const strangerRequest = await api<ApiErrorResponse>(
       h,
@@ -1170,6 +1243,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(taskPending.data.task.approvalStatus).toBe("pending");
 
     const approvalId = requested.data.approval.id;
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.approval.requested" && e.targetId === approvalId))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     const wrongTask = await createTask(h, admin.jar, project, { title: "Independent task" });
     const pending = await snapshot();
     const decidePath = `/api/v1/tasks/${task.id}/approvals/${approvalId}/decide`;
@@ -1189,7 +1265,12 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     for (const action of ["decide", "cancel"]) {
       const path = `/api/v1/tasks/${task.id}/approvals/${approvalId}/${action}`;
       const body = action === "decide" ? valid : { expectedVersion: valid.expectedVersion };
+      const verifyStranger = await guardRejectedWrite(h.db, approvalTargets, {
+        workspace_id: ws, event_type: `task.approval.${action}.denied`, channel: "web",
+        actor_user_id: stranger.userId, target_id: task.id, reason_code: "FORBIDDEN",
+      });
       expect((await api(h, stranger.jar, "POST", path, body)).status).toBe(404);
+      await verifyStranger();
       const rows = await approvalAudit(action, stranger.userId);
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ target_id: task.id, reason_code: "FORBIDDEN", action: "task.approval." + action });
@@ -1277,6 +1358,10 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       { note: "Second round" },
     );
     expect(pendingAgain.status).toBe(201);
+    const verifyViewerDecide = await guardRejectedWrite(h.db, approvalTargets, {
+      workspace_id: ws, event_type: "task.approval.decide.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: task.id, reason_code: "FORBIDDEN",
+    });
     const viewerDecision = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -1285,6 +1370,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       { expectedVersion: pendingAgain.data.approval.version, decision: "approved" },
     );
     expect(viewerDecision.status).toBe(403);
+    await verifyViewerDecide();
     const viewerDenials = await approvalAudit("decide", viewer.userId);
     expect(viewerDenials).toHaveLength(1);
     expect(JSON.parse(viewerDenials[0]!.payload_json)).toEqual({
@@ -1477,6 +1563,8 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       expect(res.status).toBe(404);
       expect(res.raw).not.toContain("PRIVATE_APPROVAL_TASK");
     }
+    expect((await approvalAudit("read", member.userId)).filter(row => row.target_id === privateTask.id))
+      .toEqual([expect.objectContaining({ reason_code: "FORBIDDEN" })]);
   });
 
   it("compares personal priority atomically and rejects missing or stale values without success events", async () => {
@@ -1754,6 +1842,10 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect(memberTrash.raw).not.toContain("PRIVATE_TRASH_TASK");
     expect(memberTrash.data.items.every((item) => item.id !== privateTask.id)).toBe(true);
 
+    const verifyDeniedRestorePost = await guardRejectedWrite(h.db, [...taskTargets, "task_comments", "attachments", "task_source_links"], {
+      workspace_id: ws, event_type: "task.restore.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: parent.id, reason_code: "FORBIDDEN",
+    }, "task.restore");
     const viewerRestore = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -1761,6 +1853,11 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/task/${parent.id}/restore`,
     );
     expect(viewerRestore.status).toBe(403);
+    await verifyDeniedRestorePost();
+    const verifyViewerPurge = await guardRejectedWrite(h.db, [...taskTargets, "task_comments", "attachments", "task_source_links"], {
+      workspace_id: ws, event_type: "task.purge.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: parent.id, reason_code: "FORBIDDEN",
+    });
     const viewerPurge = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -1768,6 +1865,7 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/task/${parent.id}`,
     );
     expect(viewerPurge.status).toBe(403);
+    await verifyViewerPurge();
 
     const memberPrivateRestore = await api<ApiErrorResponse>(
       h,
@@ -1808,6 +1906,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/task/${parent.id}/restore`,
     );
     expect(restoreParent.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.restored" && e.targetId === parent.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     const afterRestore = await api<TrashListResponse>(
       h,
       admin.jar,
@@ -1856,6 +1957,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
       `/api/v1/workspaces/${ws}/trash/note/${noteDeleted.id}`,
     );
     expect(purgeNote.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "note.purged" && e.targetId === noteDeleted.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     expect(await snapshots(noteDeleted.id)).toEqual([]);
     const restorePurgedNote = await api<ApiErrorResponse>(
       h,
@@ -2363,7 +2467,10 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     const viewer = await signUpUser(h.app, "trash-viewer@example.com", "Trash Viewer");
     await addWorkspaceMember(h, ws, viewer.userId, "viewer");
     const asViewer = await createCollaborationCaller(h, viewer.userId, "trash-viewer@example.com", "Trash Viewer");
-    const verifyTrash = await guardRejectedWrite(h.db, approvalTargets);
+    const verifyTrash = await guardRejectedWrite(h.db, approvalTargets, {
+      workspace_id: ws, actor_user_id: viewer.userId, channel: "mcp",
+      event_type: "task.purge.denied", target_id: trashTask2.id, reason_code: "FORBIDDEN",
+    });
     const deniedPurge = await asViewer("purge_trash_item", {
       workspaceId: ws, itemType: "task", itemId: trashTask2.id,
     });
@@ -3365,7 +3472,9 @@ describe(`Stage 3 PR 20 Collaboration Workbench contracts (${process.env.PROOD_T
     expect((await list("?archived=true")).items).toEqual([]);
     expect((await detail()).status).toBe(404);
     for (const action of ["read", "unread", "archive", "unarchive"]) {
+      const verifyInboxAction = await guardRejectedWrite(h.db, ["inbox_items"], null);
       expect((await update(action)).status).toBe(404);
+      await verifyInboxAction();
     }
     await api(h, admin.jar, "PATCH", `/api/v1/projects/${projectId}`, { expectedVersion: 2, visibility: "workspace" });
     expect((await update("unarchive")).data).toMatchObject({

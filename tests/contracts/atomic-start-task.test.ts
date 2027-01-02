@@ -1099,6 +1099,15 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     const otherId = fieldId.slice(0, -1) + (fieldId.endsWith("1") ? "2" : "1");
     for (const method of ["PATCH", "DELETE"]) {
       const change = method === "PATCH" ? { name: "Rejected" } : {};
+      const verifyDenial = await guardRejectedWrite(db, [...fieldTargets, "issue_key_namespaces", "projects"], {
+        workspace_id: wksId, actor_user_id: member.userId, target_id: todoStatus.id,
+        event_type: method === "PATCH" ? "project.status.update.denied" : "project.status.delete.denied",
+        reason_code: "FORBIDDEN", channel: "web",
+      });
+      expect((await server.webJson(statusPath, member.jar, {
+        method, json: { ...change, ...displayed },
+      })).status).toBe(403);
+      await verifyDenial();
       const verifyStatus = await guardRejectedWrite(db, [...fieldTargets, "issue_key_namespaces", "projects"]);
       for (const [precondition, status] of [
         [{}, 400],
@@ -1129,6 +1138,12 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
     );
     expect(httpDelete.status).toBe(200);
     expect(httpDelete.data.deletedStatusId).toBe(todoStatus.id);
+    const events = await db.uow.run(repos => repos.outbox.listByWorkspace(wksId));
+    for (const eventType of ["project.status.updated", "project.status.deleted"]) {
+      expect(events.filter(e => e.targetId === todoStatus.id && e.eventType === eventType)).toEqual([
+        expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" }),
+      ]);
+    }
 
     if (ctx.sqliteFilePath) {
       const raw = await openSqliteConnection(ctx.sqliteFilePath);
@@ -1575,6 +1590,10 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
       `openid profile email ${MCP_READ_SCOPE} ${MCP_WRITE_SCOPE}`,
     );
     const viewerMcp = await server.connectMcpClient(viewerToken.accessToken);
+    const verifyViewerStart = await guardRejectedWrite(db, [...taskTargets, "issue_key_counters"], {
+      workspace_id: wksId, event_type: "task.start.denied", channel: "mcp",
+      actor_user_id: viewer.userId, target_id: genTask.id, reason_code: "FORBIDDEN",
+    });
     const viewerErr = parseToolError(
       await viewerMcp.callTool({ name: "start_task", arguments: { taskRef: genTask.id } }),
     );
@@ -1583,6 +1602,7 @@ describe(`Atomic start_task & status transition contracts (${targetDb})`, () => 
       status: 403,
       messageKey: "error.forbidden",
     });
+    await verifyViewerStart();
 
     const outbox = await db.uow.run((repos) => repos.outbox.listByWorkspace(wksId));
     expect(

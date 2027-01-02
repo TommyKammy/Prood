@@ -2272,6 +2272,13 @@ describe(`Stage 2 PR 13a SSE session cache, LISTEN/NOTIFY & txid guards (${targe
       user: { userId: alice.userId },
     });
 
+    const outsider = await server.signUpUser("cache-outsider@example.com", "Cache Outsider");
+    const denied = await server.apiRequest(`/api/v1/workspaces/${workspaceId}/events`, { jar: outsider.jar });
+    expect(denied.status).toBe(403);
+    expect((await db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "realtime.subscribe.denied" && e.targetId === workspaceId))
+      .toEqual([expect.objectContaining({ actorUserId: outsider.userId, outcome: "denied", reasonCode: "FORBIDDEN" })]);
+
     const aliceSse = await server.connectSse(workspaceId, alice.jar);
     expect(aliceSse.status).toBe(200);
     await aliceSse.waitForFrame((frame) => frame.event === "ready", "alice ready");

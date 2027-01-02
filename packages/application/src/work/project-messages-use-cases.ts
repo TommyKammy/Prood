@@ -239,11 +239,27 @@ export function createProjectMessagesUseCases(
     rebalanceSiblingsInOwnTx,
   } = runtime;
 
+  type MessageWrite = "create" | "update" | "pin" | "delete" | "reply.create" | "reply.update" | "reply.delete"
+    | "reaction.add" | "reaction.remove" | "reply.reaction.add" | "reply.reaction.remove" | "convert";
+
+  async function denyMessageWrite(
+    repos: TransactionRepositories, actor: AuditActorContext, project: ProjectRecord,
+    operation: MessageWrite, reasonCode: "FORBIDDEN" | "ACCESSKIT_DUAL_DENY" | "NOT_AUTHOR",
+    target?: { type: "project_message" | "project_message_reply"; id: string },
+  ) {
+    await appendOutbox(repos, {
+      workspaceId: project.workspaceId, projectId: project.id, actor,
+      eventType: "project.message.write.denied", action: "project.message." + operation,
+      targetType: target?.type ?? "project", targetId: target?.id ?? project.id,
+      outcome: "denied", reasonCode, payload: {},
+    });
+  }
+
   async function resolveProjectAccessInTx<T>(
     repos: TransactionRepositories,
     actor: AuditActorContext,
     projectRef: string,
-    mode: "read" | "write",
+    mode: "read" | MessageWrite,
   ): Promise<
     | { ok: true; project: ProjectRecord; role: ProjectRole; actorUserId: UserId }
     | { ok: false; result: WorkUseCaseResult<T> }
@@ -256,7 +272,7 @@ export function createProjectMessagesUseCases(
     }
     let project: ProjectRecord | null = null;
     let role: ProjectRole | null = null;
-    const forUpdate = mode === "write";
+    const forUpdate = mode !== "read";
     if (isValidEntityId("prj", projectRef)) {
       const candidate = await repos.projects.findByIdIncludingLifecycle(
         projectRef,
@@ -371,7 +387,7 @@ export function createProjectMessagesUseCases(
         result: fail<T>(404, "NOT_FOUND", "error.projectNotFound"),
       };
     }
-    if (mode === "write") {
+    if (mode !== "read") {
       if (project.archivedAt !== null) {
         return {
           ok: false,
@@ -387,6 +403,9 @@ export function createProjectMessagesUseCases(
         entryPoint: "api",
       });
       if (!writeAuthz.allowed) {
+        // No message has been resolved. Do not record a caller-provided ID.
+        await denyMessageWrite(repos, actor, project, mode,
+          writeAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN");
         return {
           ok: false,
           result: fail<T>(403, "FORBIDDEN", "error.forbidden"),
@@ -860,7 +879,7 @@ export function createProjectMessagesUseCases(
           repos,
           actor,
           projectRef,
-          "write",
+          "create",
         );
         if (!access.ok) return access.result;
 
@@ -963,7 +982,7 @@ export function createProjectMessagesUseCases(
           repos,
           actor,
           projectRef,
-          "write",
+          "update",
         );
         if (!access.ok) return access.result;
 
@@ -981,6 +1000,8 @@ export function createProjectMessagesUseCases(
           existing.authorUserId !== access.actorUserId &&
           access.role !== "admin"
         ) {
+          await denyMessageWrite(repos, actor, access.project, "update", "NOT_AUTHOR",
+            { type: "project_message", id: existing.id });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         if (nextBody !== undefined) {
@@ -1089,7 +1110,7 @@ export function createProjectMessagesUseCases(
           repos,
           actor,
           projectRef,
-          "write",
+          "pin",
         );
         if (!access.ok) return access.result;
 
@@ -1173,7 +1194,7 @@ export function createProjectMessagesUseCases(
           repos,
           actor,
           projectRef,
-          "write",
+          "delete",
         );
         if (!access.ok) return access.result;
 
@@ -1191,6 +1212,8 @@ export function createProjectMessagesUseCases(
           existing.authorUserId !== access.actorUserId &&
           access.role !== "admin"
         ) {
+          await denyMessageWrite(repos, actor, access.project, "delete", "NOT_AUTHOR",
+            { type: "project_message", id: existing.id });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const nowIso = deps.clock.now().toISOString();
@@ -1261,7 +1284,7 @@ export function createProjectMessagesUseCases(
           repos,
           actor,
           projectRef,
-          "write",
+          "reply.create",
         );
         if (!access.ok) return access.result;
 
@@ -1364,7 +1387,7 @@ export function createProjectMessagesUseCases(
           repos,
           actor,
           projectRef,
-          "write",
+          "reply.update",
         );
         if (!access.ok) return access.result;
 
@@ -1392,6 +1415,8 @@ export function createProjectMessagesUseCases(
           existing.authorUserId !== access.actorUserId &&
           access.role !== "admin"
         ) {
+          await denyMessageWrite(repos, actor, access.project, "reply.update", "NOT_AUTHOR",
+            { type: "project_message_reply", id: existing.id });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const mediaViolation = await extractAndValidateMarkdownImageRefsInTx(
@@ -1493,7 +1518,7 @@ export function createProjectMessagesUseCases(
           repos,
           actor,
           projectRef,
-          "write",
+          "reply.delete",
         );
         if (!access.ok) return access.result;
 
@@ -1521,6 +1546,8 @@ export function createProjectMessagesUseCases(
           existing.authorUserId !== access.actorUserId &&
           access.role !== "admin"
         ) {
+          await denyMessageWrite(repos, actor, access.project, "reply.delete", "NOT_AUTHOR",
+            { type: "project_message_reply", id: existing.id });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const nowIso = deps.clock.now().toISOString();
@@ -1586,7 +1613,7 @@ export function createProjectMessagesUseCases(
           repos,
           actor,
           projectRef,
-          "write",
+          "reaction.add",
         );
         if (!access.ok) return access.result;
 
@@ -1654,7 +1681,7 @@ export function createProjectMessagesUseCases(
           repos,
           actor,
           projectRef,
-          "write",
+          "reaction.remove",
         );
         if (!access.ok) return access.result;
 
@@ -1721,7 +1748,7 @@ export function createProjectMessagesUseCases(
           repos,
           actor,
           projectRef,
-          "write",
+          "reply.reaction.add",
         );
         if (!access.ok) return access.result;
 
@@ -1799,7 +1826,7 @@ export function createProjectMessagesUseCases(
           repos,
           actor,
           projectRef,
-          "write",
+          "reply.reaction.remove",
         );
         if (!access.ok) return access.result;
 
@@ -1908,7 +1935,7 @@ export function createProjectMessagesUseCases(
               repos,
               actor,
               projectRef,
-              "write",
+              "convert",
             );
             if (!access.ok) return access.result;
 

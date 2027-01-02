@@ -1,6 +1,9 @@
 // The source-to-document checks in project-profile, mutation-inventory and
 // audit-inventory run alongside this join. Do not count middleware as endpoints.
 import { readFileSync } from "node:fs";
+import { readPermissions } from "./control-read-permissions.mjs";
+import { permissionChecks } from "./control-permission-checks.mjs";
+import { replayChecks } from "./control-replay-checks.mjs";
 const read = path => readFileSync(path, "utf8");
 
 export function operations(entries, profile, reviews) {
@@ -45,6 +48,17 @@ export function inventory() {
   return { rows, events };
 }
 
+// Expression rows track sources, not additional event types to be tested.
+export function auditBreakdown(audits) {
+  const names = audits.filter(row => !row.event.startsWith("式 "));
+  return {
+    concrete: names.length,
+    linked: names.filter(row => row.operations.length > 0).length,
+    pendingConcrete: names.filter(row => !row.operations.length).length,
+    expressions: audits.length - names.length,
+  };
+}
+
 export function joinContracts({ rows, events }, contracts, readTest = read) {
   const byKey = new Map(rows.map(row => [row.key, row]));
   const byEvent = new Map(events.map(key => [key, []]));
@@ -53,11 +67,29 @@ export function joinContracts({ rows, events }, contracts, readTest = read) {
     if (!row || row.contract) throw Error("Unknown or duplicate contract: " + key);
     if (!/^(unit|contracts)\/[\w.-]+$/.test(file) || !title || !readTest("tests/" + file + ".test.ts").includes(title))
       throw Error("Missing test: " + key);
+    if (options?.alsoFile && (!/^(unit|contracts)\/[\w.-]+$/.test(options.alsoFile) || !options.also?.length))
+      throw Error("Invalid companion file: " + key);
     for (const other of options?.also ?? []) {
-      if (!other || !readTest("tests/" + file + ".test.ts").includes(other)) throw Error("Missing companion test: " + key);
+      if (!other || !readTest("tests/" + (options.alsoFile ?? file) + ".test.ts").includes(other)) throw Error("Missing companion test: " + key);
     }
     row.contract = { file, title, audits, ...options };
-    for (const event of audits) {
+    // Replay-only denials have their own paired evidence, independently of
+    // the primary contract and its ordinary rejection scenarios.
+    const replay = replayChecks.find(check => check.key === key);
+    const linked = new Set(audits);
+    if (typeof replay?.audit === "string") {
+      row.contract.replayAudit = replay.audit;
+      linked.add(replay.audit);
+    }
+    // Permission cases run separately from the primary success test, like replays.
+    for (const permission of [...permissionChecks, ...readPermissions].filter(check => check.key === key)) {
+      if (!/^(unit|contracts)\/[\w.-]+$/.test(permission.file) || !permission.title ||
+          !readTest("tests/" + permission.file + ".test.ts").includes(permission.title))
+        throw Error("Missing permission test: " + key);
+      (row.contract.permissions ??= []).push({ file: permission.file, title: permission.title });
+      if (typeof permission.audit === "string") linked.add(permission.audit);
+    }
+    for (const event of linked) {
       if (!byEvent.has(event)) throw Error("Unknown audit: " + event);
       byEvent.get(event).push(key);
     }
@@ -94,12 +126,21 @@ export function verifyRuns(report, rows) {
       if (!boundaries.some(t => t.title === name && t.status === "passed")) throw Error("Missing boundary: " + key);
     }
     if (!contract) continue;
+    for (const { file, title } of contract.permissions ?? []) {
+      const cases = results(file).filter(t => t.title.startsWith(title));
+      if (!cases.length || cases.some(t => t.status !== "passed"))
+        throw Error("Missing passing permission test: " + key);
+    }
     const title = contract.title.replace("%s", contract.parameter ?? "%s");
     const matches = results(contract.file).filter(t => t.title.startsWith(title));
     if (!matches.length || matches.some(t => t.status !== "passed")) throw Error("Missing passing contract: " + key);
     for (const other of contract.also ?? []) {
-      const companions = results(contract.file).filter(t => t.title.startsWith(other));
+      const companions = results(contract.alsoFile ?? contract.file).filter(t => t.title.startsWith(other));
       if (companions.length !== 1 || companions[0].status !== "passed") throw Error("Missing passing companion: " + key);
+    }
+    for (const suffix of contract.variants ?? []) {
+      if (matches.filter(t => t.title.endsWith(suffix)).length !== 1)
+        throw Error("Missing or ambiguous variant " + suffix + ": " + key);
     }
     for (const mode of contract.modes ?? []) {
       if (!matches.some(t => t.ancestorTitles.includes("evidence: " + mode) || t.title.endsWith("(" + mode + ")")))

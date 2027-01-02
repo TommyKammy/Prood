@@ -1415,6 +1415,8 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
           return await deps.uow.run(async (repos) => {
             const nowIso = deps.clock.now().toISOString();
 
+            // Recheck and audit the same owner permissions for first use and replay.
+            let replay = false;
             if (idempotencyKey !== null && actor.userId !== null) {
               const existingKey = await repos.idempotency.findByKey(
                 actor.userId,
@@ -1425,40 +1427,12 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
                 if (existingKey.requestFingerprint !== requestFingerprint) {
                   return fail(409, "CONFLICT", "error.idempotencyConflict");
                 }
-                const existing = await repos.attachments.findById(attachmentId);
-                if (!existing) {
-                  return fail(404, "NOT_FOUND", "error.notFound");
-                }
-                const access = await resolveOwner(
-                  repos,
-                  actor,
-                  existing.ownerType,
-                  existing.ownerId,
-                  true,
-                );
-                if (
-                  !access ||
-                  access.workspaceId !== existing.workspaceId ||
-                  !access.canRead
-                ) {
-                  return fail(404, "NOT_FOUND", "error.notFound");
-                }
-                if (!access.canWrite) {
-                  return fail(403, "FORBIDDEN", "error.forbidden");
-                }
-                if (existing.deletedAt !== null || existing.uploadStatus !== "ready") {
-                  return fail(409, "CONFLICT", "error.idempotencyConflict");
-                }
-                return ok(200, {
-                  contractVersion: CONTRACT_VERSION,
-                  attachment: toAttachmentDto(existing),
-                  idempotentReplay: true,
-                });
+                replay = true;
               }
             }
 
             const current = await repos.attachments.findById(attachmentId);
-            if (!current || current.uploadStatus !== "ready") {
+            if (!current || (!replay && current.uploadStatus !== "ready")) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
@@ -1525,6 +1499,17 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
                 occurredAt: nowIso,
               });
               return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+
+            if (replay) {
+              if (current.deletedAt !== null || current.uploadStatus !== "ready") {
+                return fail(409, "CONFLICT", "error.idempotencyConflict");
+              }
+              return ok(200, {
+                contractVersion: CONTRACT_VERSION,
+                attachment: toAttachmentDto(current),
+                idempotentReplay: true,
+              });
             }
 
             if (current.deletedAt === null) {
@@ -1682,6 +1667,8 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
           return await deps.uow.run(async (repos) => {
             const nowIso = deps.clock.now().toISOString();
 
+            // Recheck and audit the same owner permissions for first use and replay.
+            let replay = false;
             if (idempotencyKey !== null && actor.userId !== null) {
               const existingKey = await repos.idempotency.findByKey(
                 actor.userId,
@@ -1692,42 +1679,12 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
                 if (existingKey.requestFingerprint !== requestFingerprint) {
                   return fail(409, "CONFLICT", "error.idempotencyConflict");
                 }
-                const existing = await repos.attachments.findById(attachmentId);
-                if (!existing) {
-                  return fail(404, "NOT_FOUND", "error.notFound");
-                }
-                const access = await resolveOwner(
-                  repos,
-                  actor,
-                  existing.ownerType,
-                  existing.ownerId,
-                  true,
-                );
-                if (
-                  !access ||
-                  access.workspaceId !== existing.workspaceId ||
-                  !access.canRead
-                ) {
-                  return fail(404, "NOT_FOUND", "error.notFound");
-                }
-                if (!access.canWrite) {
-                  return fail(403, "FORBIDDEN", "error.forbidden");
-                }
-                if (existing.deletedAt === null) {
-                  return fail(409, "CONFLICT", "error.idempotencyConflict");
-                }
-                return ok(200, {
-                  contractVersion: CONTRACT_VERSION,
-                  attachmentId: existing.id,
-                  version: existing.version,
-                  deletedAt: existing.deletedAt,
-                  idempotentReplay: true,
-                });
+                replay = true;
               }
             }
 
             const current = await repos.attachments.findById(attachmentId);
-            if (!current || current.uploadStatus !== "ready") {
+            if (!current || (!replay && current.uploadStatus !== "ready")) {
               return fail(404, "NOT_FOUND", "error.notFound");
             }
 
@@ -1794,6 +1751,19 @@ export function createAttachmentUseCases(deps: AttachmentUseCasesDeps) {
                 occurredAt: nowIso,
               });
               return fail(403, "FORBIDDEN", "error.forbidden");
+            }
+
+            if (replay) {
+              if (current.deletedAt === null) {
+                return fail(409, "CONFLICT", "error.idempotencyConflict");
+              }
+              return ok(200, {
+                contractVersion: CONTRACT_VERSION,
+                attachmentId: current.id,
+                version: current.version,
+                deletedAt: current.deletedAt,
+                idempotentReplay: true,
+              });
             }
 
             if (current.deletedAt !== null) {

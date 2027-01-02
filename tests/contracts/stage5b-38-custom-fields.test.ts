@@ -536,7 +536,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
 
   it("supports CRUD, options cleanup, soft-delete/restore, reorder, and concurrency guards", async () => {
     const h = await createHarness();
-    const { jar: adminJar } = await bootstrapAndSignUp(
+    const { jar: adminJar, userId: adminId } = await bootstrapAndSignUp(
       h,
       "admin@example.com",
       "Admin",
@@ -577,11 +577,45 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       method: "POST", body: { name: "Library", fieldType: "single_select", options: [{ label: "Keep" }] },
     });
     expect(library.status).toBe(201);
+    const impactPath = workspaceFields + "/" + library.data.field.id + "/impact";
+    const impact = await reqJson(h.app, adminJar, impactPath, { method: "GET" });
+    expect(impact.status).toBe(200);
+    expect(impact.data).toMatchObject({ field: { id: library.data.field.id },
+      linkedProjects: [], totalLinkedProjects: 0, totalValueCount: 0, automationRuleCount: 0 });
+    const outsider = await bootstrapAndSignUp(h, "impact-outsider@example.com", "Outsider");
+    const denied = await reqJson(h.app, outsider.jar, impactPath, { method: "GET" });
+    expect(denied.status).toBe(403);
+    expect(denied.data).not.toHaveProperty("field");
     const libraryBefore = await reqJson(h.app, adminJar, workspaceFields, { method: "GET" });
     await rejectOptions(workspaceFields + "/" + library.data.field.id, "PATCH", {
       name: "Not applied", expectedVersion: library.data.field.version,
     });
     expect((await reqJson(h.app, adminJar, workspaceFields, { method: "GET" })).data).toEqual(libraryBefore.data);
+    const libraryId = library.data.field.id;
+    const renamed = await reqJson<WorkspaceCustomFieldResponse>(h.app, adminJar, workspaceFields + "/" + libraryId, {
+      method: "PATCH", body: { name: "Renamed library", expectedVersion: library.data.field.version },
+    });
+    expect(renamed.status).toBe(200);
+    expect(renamed.data.field.name).toBe("Renamed library");
+    const removedLibrary = await reqJson(h.app, adminJar,
+      workspaceFields + "/" + libraryId + "?expectedVersion=" + renamed.data.field.version, { method: "DELETE" });
+    expect(removedLibrary.status).toBe(200);
+    const workspaceId = ws.data.workspace.id;
+    const member = await bootstrapAndSignUp(h, "member-fields@example.com", "Member");
+    await h.db.uow.run(async repos => {
+      await repos.memberships.create({ id: h.idGenerator.next("mbr"), workspaceId, userId: member.userId,
+        role: "member", createdAt: h.clock.now().toISOString() });
+    });
+    const rejectWrite = async (eventType: string, target: string, method: string, path: string, body?: object) => {
+      const verify = await guardRejectedWrite(h.db, fieldTargets, {
+        workspace_id: workspaceId, event_type: eventType, actor_user_id: member.userId,
+        target_id: target, channel: "web", reason_code: "FORBIDDEN",
+      });
+      expect((await reqJson(h.app, member.jar, path, { method, body })).status).toBe(403);
+      await verify();
+    };
+    await rejectWrite("project.custom_field.create", projectId, "POST", projectFields,
+      { name: "Restricted", fieldType: "text" });
     // Create single_select field
     const created1 = await reqJson<CustomFieldDefinitionResponse>(
       h.app,
@@ -638,6 +672,8 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     const reorder = (expectedOrder?: string[]) => reqJson(h.app, adminJar, orderPath, {
       method: "PUT", body: { fieldIds: [pointsField.id, sevField.id], expectedOrder },
     });
+    await rejectWrite("project.custom_field.reorder", projectId, "PUT", orderPath,
+      { expectedOrder: [sevField.id, pointsField.id], fieldIds: [pointsField.id, sevField.id] });
     const verifyOrder = await guardRejectedWrite(h.db, fieldTargets);
     expect((await reorder()).status).toBe(400);
     await verifyOrder();
@@ -741,6 +777,10 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(ambiguous.status).toBe(400);
     await verifyAmbiguous();
     expect(await events("project.custom_field.deleted")).toHaveLength(0);
+    await rejectWrite("project.custom_field.update", projectId, "PATCH", fieldPath,
+      { name: "Restricted", expectedVersion: updOpt.data.field.version });
+    await rejectWrite("project.custom_field.delete", sevField.id, "DELETE",
+      fieldPath + "?expectedVersion=" + updOpt.data.field.version);
     const del = await reqJson<CustomFieldDefinitionResponse>(
       h.app,
       adminJar,
@@ -749,6 +789,8 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     );
     expect(del.status).toBe(200);
     expect(del.data.field.deletedAt).not.toBeNull();
+    await rejectWrite("project.custom_field.restore", sevField.id, "POST", fieldPath + "/restore",
+      { expectedVersion: del.data.field.version });
 
     for (const [body, status] of [[{}, 400], [{ expectedVersion: 0 }, 400], [{ expectedVersion: updOpt.data.field.version }, 409]] as const) {
       const verifyRestoreField = await guardRejectedWrite(h.db, fieldTargets);
@@ -790,6 +832,18 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     );
     expect(restored.status).toBe(200);
     expect(restored.data.field.deletedAt).toBeNull();
+    const audits = await h.db.uow.run(repos => repos.outbox.listByWorkspace(workspaceId));
+    for (const [eventType, targetId] of [
+      ["workspace.custom_field.created", libraryId], ["workspace.custom_field.updated", libraryId],
+      ["workspace.custom_field.deleted", libraryId],
+      ["project.custom_field.created", sevField.id], ["project.custom_field.updated", sevField.id],
+      ["project.custom_field.reordered", projectId], ["project.custom_field.deleted", sevField.id],
+      ["project.custom_field.restored", sevField.id],
+    ] as const) {
+      expect(audits, eventType).toContainEqual(expect.objectContaining({
+        eventType, targetId, actorUserId: adminId, outcome: "succeeded",
+      }));
+    }
   });
 
   it("enforces required fields, validates all 7 value types, checks SQL/memory filter parity, cleans moveTask, and enforces AccessKit Dual + MCP", async () => {
@@ -1180,8 +1234,13 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
         : evaluate(input);
       const events = () => h.db.kysely.selectFrom("outbox_events").selectAll().execute();
       const prior = await events();
+      const verifyMove = await guardRejectedWrite(h.db, fieldTargets, {
+        workspace_id: wsId, event_type: "task.move.denied", channel: "web",
+        actor_user_id: admin.userId, target_id: t1.id, reason_code: "ACCESSKIT_DUAL_DENY",
+      });
       const denied = await checkMove("check");
       expect(denied.status).toBe(403);
+      await verifyMove();
       expect(JSON.stringify(denied.data)).not.toContain(sub1.id);
       const added = (await events()).filter(event => !prior.some(row => row.id === event.id));
       expect(added).toEqual([expect.objectContaining({
@@ -1204,6 +1263,9 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       method: "PUT", body: { expectedTaskVersion: sub1.version, values: { [fText.id]: "changed after preview" } },
     });
     expect(childEdit.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.custom_fields.updated" && e.targetId === sub1.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     const recheck = await checkMove(impact.confirmation);
     expect(recheck.status).toBe(409);
     expect(recheck.data.error.details.confirmation).not.toBe(impact.confirmation);
@@ -1225,6 +1287,9 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect(moved.status).toBe(200);
     expect(moved.data.task.effectiveProjectId).toBe(projectB);
     expect(moved.data.task.customFields).toBeUndefined();
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.moved" && e.targetId === t1.id))
+      .toEqual([expect.objectContaining({ actorUserId: admin.userId, outcome: "succeeded" })]);
     const movedSub = await reqJson<TaskResponse>(
       h.app,
       admin.jar,
@@ -1600,6 +1665,10 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
     expect((await reqJson(h.app, admin.jar, `/api/v1/projects/${projectId}/custom-fields/${cf.id}`,
       { method: "DELETE" })).status).toBe(403);
 
+    const verifyDeniedCustomFieldsPut = await guardRejectedWrite(h.db, [...fieldTargets], {
+      workspace_id: ws.data.workspace.id, event_type: "task.custom_fields.update", channel: "web",
+      actor_user_id: admin.userId, target_id: task.id, reason_code: "ACCESSKIT_DUAL_DENY",
+    });
     const deniedTaskWrite = await reqJson(
       h.app,
       admin.jar,
@@ -1607,6 +1676,7 @@ describe("Stage 5B PR 38 — Custom Fields contracts", () => {
       { method: "PUT", body: { expectedTaskVersion: task.version, values: { [cf.id]: "blocked" } } },
     );
     expect(deniedTaskWrite.status).toBe(403);
+    await verifyDeniedCustomFieldsPut();
     const retained = await reqJson<TaskResponse>(h.app, admin.jar, `/api/v1/tasks/${task.id}`);
     expect(retained.data.task.version).toBe(task.version);
     expect(retained.data.task.customFields?.[cf.id]).toBeUndefined();

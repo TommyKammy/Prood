@@ -49,6 +49,7 @@ export async function setup(
     repos.users.linkAuthIdentity({ ...identity, userId: adminId, createdAt: clock.now().toISOString() }),
   );
   const origin = "https://prood.test";
+  let sessionRevocations = 0;
   const app = createApp({
     ...features,
     dbHealth: db,
@@ -64,6 +65,7 @@ export async function setup(
         return new Response(null, { status: 404 });
       },
       async getSession(headers) {
+        if (headers.get("cookie") === "session=other") return { ...identity, authSubject: "other", sessionId: "other", email: "other@p23.test", emailVerified: true, name: "Other", expiresAt: registration.expiresAt };
         return headers.get("cookie") === "session=valid"
           ? {
               ...identity,
@@ -75,7 +77,7 @@ export async function setup(
             }
           : null;
       },
-      async revokeUserSessions() {},
+      async revokeUserSessions() { sessionRevocations++; },
     },
   });
   const admin = (path: string, body: object) =>
@@ -129,6 +131,7 @@ export async function setup(
     sql.selectFrom("worker_assignments").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
   return {
     ...h,
+    sessionRevocations: () => sessionRevocations,
     pilotCredential: pilot ? issued.credential : undefined,
     app,
     origin,

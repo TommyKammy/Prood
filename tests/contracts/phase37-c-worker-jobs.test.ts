@@ -124,6 +124,12 @@ it("37-C stops every worker via explicit workspace scope even during backpressur
   const active = () => f.sql.selectFrom("ai_workers").select("id").where("status", "=", "active").execute();
   expect(await active()).toHaveLength(0);
   await createWorkerService(f.db, f.clock).register(f.registration);
+  const before = await active();
+  expect(before).toHaveLength(1);
+  expect(await runAdminCli(["admin", "worker-stop", f.workspaceId, "emergency"], {
+    db: f.db, writeLine: () => {},
+  })).toBe(1);
+  expect(await active()).toEqual(before);
   expect(
     await runAdminCli(["admin", "worker-stop", f.workspaceId, "emergency", "--all"], {
       db: f.db,

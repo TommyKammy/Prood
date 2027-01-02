@@ -1721,6 +1721,17 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           actorUser.id,
         );
         if (!actorMembership || actorMembership.role !== "admin") {
+          if (actorMembership || await repos.workspaces.findById(workspaceId)) {
+            // Never resolve an email address or copy an unverified ID into a denial.
+            const userId = rawUserId ? (await repos.users.findById(rawUserId as UserId))?.id : null;
+            await appendOutbox(repos, {
+              workspaceId, projectId: null, actor,
+              eventType: "workspace.member.add.denied",
+              action: "workspace.member.add", outcome: "denied",
+              targetType: userId ? "user" : "workspace", targetId: userId ?? workspaceId,
+              reasonCode: "FORBIDDEN", payload: {},
+            });
+          }
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const targetUser = rawUserId
@@ -1820,6 +1831,16 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           actorUser.id,
         );
         if (!actorMembership || actorMembership.role !== "admin") {
+          const userId = isValidEntityId("usr", targetUserId)
+            ? (await repos.memberships.findByWorkspaceAndUser(workspaceId, targetUserId))?.userId
+            : null;
+          await appendOutbox(repos, {
+            workspaceId, projectId: null, actor,
+            eventType: "workspace.member.role_update.denied",
+            action: "workspace.member.role_update", outcome: "denied",
+            targetType: userId ? "user" : "workspace", targetId: userId ?? workspaceId,
+            reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const targetMembership =
@@ -1967,6 +1988,16 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           actorUser.id,
         );
         if (!actorMembership || actorMembership.role !== "admin") {
+          const userId = isValidEntityId("usr", targetUserId)
+            ? (await repos.memberships.findByWorkspaceAndUser(workspaceId, targetUserId))?.userId
+            : null;
+          await appendOutbox(repos, {
+            workspaceId, projectId: null, actor,
+            eventType: "workspace.member.remove.denied",
+            action: "workspace.member.remove", outcome: "denied",
+            targetType: userId ? "user" : "workspace", targetId: userId ?? workspaceId,
+            reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const targetMembership =
@@ -2173,6 +2204,15 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           actorUser.id,
         );
         if (!actorMembership || actorMembership.role !== "admin") {
+          if (actorMembership || await repos.workspaces.findById(workspaceId)) {
+            await appendOutbox(repos, {
+              workspaceId, projectId: null, actor,
+              eventType: "workspace.invitation.create.denied",
+              action: "workspace.invitation.create", outcome: "denied",
+              targetType: "workspace", targetId: workspaceId,
+              reasonCode: "FORBIDDEN", payload: {},
+            });
+          }
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const invitation = await repos.workspaceInvitations.create({
@@ -2256,6 +2296,11 @@ export function createAdminUseCases(runtime: WorkRuntime) {
           actorUser.id,
         );
         if (!actorMembership || actorMembership.role !== "admin") {
+          if (actorMembership) await appendOutbox(repos, {
+            workspaceId, projectId: null, actor,
+            eventType: "workspace.invitation.revoke.denied", action: "workspace.invitation.revoke", outcome: "denied",
+            targetType: "workspace", targetId: workspaceId, reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const invitation =
@@ -3914,30 +3959,26 @@ export function createAdminUseCases(runtime: WorkRuntime) {
             targetUserId,
           );
         const actorIsInstanceAdmin = actorUser.isInstanceAdmin;
-        if (!actorIsInstanceAdmin) {
-          if (
-            !actorWorkspaceMembership ||
-            actorWorkspaceMembership.role !== "admin"
-          ) {
-            return {
-              ok: false as const,
-              failure: fail<UpdateUserDisabledResponse>(
-                403,
-                "FORBIDDEN",
-                "error.forbidden",
-              ),
-            };
+        if (!actorIsInstanceAdmin && (
+          actorWorkspaceMembership?.role !== "admin" ||
+          !targetWorkspaceMembership || targetUser.isInstanceAdmin
+        )) {
+          if (actorWorkspaceMembership) {
+            await appendOutbox(repos, {
+              workspaceId, projectId: null, actor,
+              eventType: disabled ? "user.disable.denied" : "user.enable.denied",
+              action: disabled ? "user.disable" : "user.enable", outcome: "denied",
+              targetType: "workspace", targetId: workspaceId, reasonCode: "FORBIDDEN", payload: {},
+            });
           }
-          if (!targetWorkspaceMembership || targetUser.isInstanceAdmin) {
-            return {
-              ok: false as const,
-              failure: fail<UpdateUserDisabledResponse>(
-                403,
-                "FORBIDDEN",
-                "error.forbidden",
-              ),
-            };
-          }
+          return {
+            ok: false as const,
+            failure: fail<UpdateUserDisabledResponse>(
+              403,
+              "FORBIDDEN",
+              "error.forbidden",
+            ),
+          };
         }
         if (disabled && actor.userId === targetUserId) {
           return {

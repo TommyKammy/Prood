@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { fixtureWrite } from "../fixture-submission.js";
 import { rejectDisclosure } from "./reject-disclosure.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -40,6 +41,10 @@ import {
 } from "@prood/persistence-postgres";
 import { createSqliteDatabase } from "@prood/persistence-sqlite";
 import { createApp } from "@prood/server";
+
+const aiDenialTargets = [
+  "workspace_ai_settings", "ai_proposals", "ai_execution_logs", "notes", "note_revisions", "tasks", "automation_rules",
+] as const;
 
 const targetDb = process.env.PROOD_TEST_DB as DbDriverKind | undefined;
 if (targetDb !== "sqlite" && targetDb !== "postgres") {
@@ -615,7 +620,12 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(data.availability.configuredPurposes).toEqual(["task_summary"]);
     const body={expectedUpdatedAt:data.settings?.updatedAt,provider:"openai"};
     const path=root+"connection-test";
+    const verifyDeniedConnectionTestPost = await guardRejectedWrite(h.db, aiDenialTargets, {
+      workspace_id: h.workspaceId, event_type: "ai.connection.test.denied", channel: "web",
+      actor_user_id: h.memberId, target_id: h.workspaceId, reason_code: "FORBIDDEN",
+    }, "ai.connection.test");
     expect((await h.reqAs("member","POST",path,body)).status).toBe(403);
+    await verifyDeniedConnectionTestPost();
     expect((await h.reqAs("admin","POST",path,{...body,expectedUpdatedAt:"old"})).status).toBe(409);
     for(const provider of ["openai","opencode"]){
       const response=await h.reqAs("admin","POST",path,{...body,provider});
@@ -632,6 +642,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     const secretKey = "sk-litellm-prod-secret-7788";
 
     // Member cannot PATCH settings (403), outsider gets 404
+    const verifySettings = await guardRejectedWrite(h.db, ["workspace_ai_settings"], {
+      workspace_id: h.workspaceId, event_type: "ai.settings.update.denied", channel: "web",
+      actor_user_id: h.memberId, target_id: h.workspaceId, reason_code: "FORBIDDEN",
+    });
     const memberPatch = await h.reqAs(
       "member",
       "PATCH",
@@ -639,6 +653,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       { enabled: true, baseUrl: "http://127.0.0.1:4000" },
     );
     expect(memberPatch.status).toBe(403);
+    await verifySettings();
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "ai.settings.update.denied" && e.actorUserId === h.memberId))
+      .toEqual([expect.objectContaining({ targetId: h.workspaceId, outcome: "denied", reasonCode: "FORBIDDEN" })]);
 
     const outsiderGet = await h.reqAs(
       "outsider",
@@ -671,6 +689,9 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       },
     );
     expect(adminPatch.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "ai.settings.updated" && e.targetId === h.workspaceId))
+      .toEqual([expect.objectContaining({ actorUserId: h.adminId, outcome: "succeeded" })]);
     const adminJson = (await adminPatch.json()) as WorkspaceAiSettingsResponse;
     expect(adminJson.settings?.cloud?.last4).toEqual({openai:"1234",opencode:"5678"});
     expect(JSON.stringify(adminJson)).not.toContain("test-cloud");
@@ -847,6 +868,12 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(summaryData.proposal.savedNoteId).toBe(summaryData.createdNote?.id);
     expect(summaryData.execution.outcome).toBe("succeeded");
     expect(summaryData.execution.totalTokens).toBe(150);
+    const executionEvents = (await h.db.uow.run(r => r.outbox.listAll()))
+      .filter(e => e.payload.executionId === summaryData.execution.id && e.outcome === "succeeded");
+    for (const eventType of ["ai.execution.completed", "ai.execution.dispatch_authorized"]) {
+      expect(executionEvents.filter(e => e.eventType === eventType), eventType)
+        .toEqual([expect.objectContaining({ actorUserId: h.memberId })]);
+    }
     expect(summaryData.execution.estimatedCostMicros).toBe(1_500);
     expect(mockLlm.captured[0]?.authHeader).toBe(`Bearer ${secretKey}`);
 
@@ -912,6 +939,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
 
     // 4) Automation rule draft -> validated against parseRule + Draflow compiler, NEVER writes automation_rules!
     // Non-manager member gets 403
+    const verifyDeniedAutomationRuleDraftPost = await guardRejectedWrite(h.db, aiDenialTargets, {
+      workspace_id: h.workspaceId, event_type: "ai.automation_rule.draft.denied", channel: "web",
+      actor_user_id: h.memberId, target_id: h.workspaceId, reason_code: "FORBIDDEN",
+    }, "ai.automation_rule.draft");
     const memberRuleRes = await h.reqAs(
       "member",
       "POST",
@@ -922,6 +953,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       },
     );
     expect(memberRuleRes.status).toBe(403);
+    await verifyDeniedAutomationRuleDraftPost();
 
     // Admin gets validated uncommitted draft
     mockLlm.customResponse = () =>
@@ -1218,6 +1250,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       { prompt: "draft", sourceNoteIds: [deletedNoteId], saveAsNewNote: false },
       { prompt: "draft", sourceNoteIds: [otherWsNoteId], saveAsNewNote: false },
     ]) {
+      const verifyDeniedNoteDraftPost = await guardRejectedWrite(h.db, aiDenialTargets, {
+        workspace_id: h.workspaceId, event_type: "ai.note.draft.denied", channel: "web",
+        actor_user_id: h.memberId, target_id: h.workspaceId, reason_code: "FORBIDDEN",
+      }, "ai.note.draft");
       const res = await h.reqAs(
         "member",
         "POST",
@@ -1225,9 +1261,14 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
         badPayload,
       );
       expect(res.status).toBe(404);
+      await verifyDeniedNoteDraftPost();
     }
 
     // Viewer with saveAsNewNote=true MUST fail 403 BEFORE calling LLM!
+    const verifyDeniedTaskSummaryPost = await guardRejectedWrite(h.db, aiDenialTargets, {
+      workspace_id: h.workspaceId, event_type: "ai.task_summary.save.denied", channel: "web",
+      actor_user_id: h.viewerId, target_id: h.workspaceId, reason_code: "FORBIDDEN",
+    }, "ai.task_summary.save");
     const viewerWriteRes = await h.reqAs(
       "viewer",
       "POST",
@@ -1235,6 +1276,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       { taskId: publicTaskId, saveAsNewNote: true },
     );
     expect(viewerWriteRes.status).toBe(403);
+    await verifyDeniedTaskSummaryPost();
     expect(mockLlm.captured).toHaveLength(0);
 
     // Viewer with saveAsNewNote=false succeeds as read-only proposal without leaking attachment!
@@ -1369,6 +1411,10 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
     expect(firstOk.status).toBe(201);
 
     const capturedBeforeCap = mockLlm.captured.length;
+    const verifyBudget = await guardRejectedWrite(h.db, ["workspace_ai_settings", "ai_proposals"], {
+      workspace_id: h.workspaceId, event_type: "ai.execution.denied", channel: "web",
+      actor_user_id: h.memberId, target_id: h.workspaceId, reason_code: "BUDGET_EXCEEDED",
+    });
     const cappedRes = await h.reqAs(
       "member",
       "POST",
@@ -1376,6 +1422,7 @@ describe(`Stage 4 PR 26 AI Gateway contracts [${targetDb}]`, () => {
       { query: "Core" },
     );
     expect(cappedRes.status).toBe(429);
+    await verifyBudget();
     const cappedBody = (await cappedRes.json()) as { error: { code: string } };
     expect(cappedBody.error.code).toBe("BUDGET_EXCEEDED");
     expect(mockLlm.captured.length).toBe(capturedBeforeCap); // LLM was NOT called!

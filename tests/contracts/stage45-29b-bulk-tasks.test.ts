@@ -776,9 +776,14 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       .where("actor_user_id", "=", member.userId).where("action", "=", "task.move").execute();
     for (const prefix of ["/api/v1", "/api/v1/workspaces/" + wsId]) {
       const before = await moves();
+      const verifyPrivateMove = await guardRejectedWrite(h.db, [...taskTargets, "project_sections"], {
+        workspace_id: wsId, event_type: "task.move.denied", channel: "web",
+        actor_user_id: member.userId, target_id: prjPriv.id, reason_code: "FORBIDDEN",
+      });
       const rejected = await api<ApiErrorResponse>(h, member.jar, "PATCH", prefix + "/tasks/" + a1.id,
         { title: "private-value", projectId: prjPriv.id, expectedVersion: a1.version });
       expect(rejected.status).toBe(404);
+      await verifyPrivateMove();
       expect(JSON.stringify(rejected.data)).not.toContain("private-value");
       const added = (await moves()).filter(row => !before.some(previous => previous.id === row.id));
       expect(added).toEqual([expect.objectContaining({
@@ -792,6 +797,10 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
 
     // Mixed batch containing a1 + privTask (belongs to inaccessible private project):
     // must fail atomically with 404, leave a1 untouched, and log 1 denied audit without privTask.id!
+    const verifyMixed = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: wsId, event_type: "task.bulk_edit.denied", channel: "web",
+      actor_user_id: member.userId, target_id: prjA.id, reason_code: "FORBIDDEN",
+    });
     const mixedFail = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -800,6 +809,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       { action: "complete", taskIds: [a1.id, privTask.id], expectedVersions: { [a1.id]: a1.version, [privTask.id]: privTask.version } },
     );
     expect(mixedFail.status).toBe(404);
+    await verifyMixed();
 
     const checkA1 = await api<TaskResponse>(
       h,
@@ -897,6 +907,9 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
     expect(duplicate.data.operationId).toBe(deleted.data.operationId);
     expect([deleted.data.idempotentReplay, duplicate.data.idempotentReplay].sort()).toEqual([false, true]);
     expect(deleted.status).toBe(200);
+    expect((await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.projectId === project.id && e.eventType === "task.bulk_deleted"))
+      .toEqual([expect.objectContaining({ actorUserId: owner.userId, outcome: "succeeded" })]);
     expect(deleted.data.affectedCount).toBe(2);
     expect((await remove()).data).toMatchObject({ idempotentReplay: true, operationId: deleted.data.operationId });
     const verifyReplay = await guardRejectedWrite(h.db, taskTargets);
@@ -1005,6 +1018,10 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       .where("project_id", "=", prj.id)
       .where("user_id", "=", actorUser.userId)
       .execute();
+    const verifyRemoved = await guardRejectedWrite(h.db, taskTargets, {
+      workspace_id: wsId, event_type: "task.bulk_edit.denied", channel: "web",
+      actor_user_id: actorUser.userId, target_id: prj.id, reason_code: "FORBIDDEN",
+    });
     const removedReplay = await api<ApiErrorResponse>(
       h,
       actorUser.jar,
@@ -1017,6 +1034,7 @@ describe(`Stage 4.5 PR 29b Bulk Task Edit API contracts (${process.env.PROOD_TES
       },
     );
     expect(removedReplay.status).toBe(404);
+    await verifyRemoved();
 
     // Concurrent bulk setSection vs deleteSection serializes cleanly with no dangling section_id.
     await Promise.all([

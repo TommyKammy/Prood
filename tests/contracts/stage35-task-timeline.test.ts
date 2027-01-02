@@ -1,5 +1,5 @@
 import { fixtureWrite } from "../fixture-submission.js";
-import { guardRejectedWrite } from "./rejected-write.js";
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -373,11 +373,19 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     await verifyEmptyBookmark();
     expect((await request({ ...change, target: { ...target, parentEntryId: entryId } })).status).toBe(400);
     await verifyEmptyBookmark();
-    expect((await request({ ...change, accessVersion: "old" })).status).toBe(403);
-    await verifyEmptyBookmark();
-    expect((await request({ ...change, accessVersion: (await request(undefined, viewer.jar)).data.accessVersion },
-      viewer.jar)).status).toBe(403);
-    await verifyEmptyBookmark();
+    const viewerVersion = await request(undefined, viewer.jar);
+    expect(viewerVersion.status).toBe(200);
+    for (const [user, accessVersion, reason_code] of [
+      [member, "old", "ACCESS_VERSION_MISMATCH"],
+      [viewer, viewerVersion.data.accessVersion, "FORBIDDEN"],
+    ] as const) {
+      const verifyRejected = await guardRejectedWrite(harness.db, ["task_timeline_bookmarks", "task_comments"], {
+        workspace_id: workspaceId, actor_user_id: user.userId, channel: "web",
+        event_type: "task.timeline.bookmark.update.denied", target_id: taskId, reason_code,
+      });
+      expect((await request({ ...change, accessVersion }, user.jar)).status).toBe(403);
+      await verifyRejected();
+    }
     expect((await request(change, member.jar, other)).status).toBe(409);
     await verifyEmptyBookmark();
     const [first, independent] = await Promise.all([request(change),
@@ -550,7 +558,7 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
         : "";
 
     // Exact replay (with LF equivalent) returns 200 and the identical receipt.
-    const sub1Replay = await reqJson<TaskTimelineSubmissionResponse>(
+    const repeatSubmission = () => reqJson<TaskTimelineSubmissionResponse>(
       harness.app,
       `/api/v1/tasks/${taskId}/timeline/comments?workspaceId=${workspaceId}`,
       {
@@ -563,6 +571,7 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
         },
       },
     );
+    const sub1Replay = await repeatSubmission();
     expect(sub1Replay.status).toBe(200);
     expect(sub1Replay.data.submission).toEqual(sub1.data.submission);
 
@@ -600,6 +609,14 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     );
     expect(committedLookup.status).toBe(200);
     expect(committedLookup.data.submission).toEqual(sub1.data.submission);
+
+    const otherLookup = await reqJson<TaskTimelineSubmissionResponse>(
+      harness.app,
+      `/api/v1/tasks/${taskId}/timeline/submissions/sub_idem_1?workspaceId=${workspaceId}`,
+      { jar: viewer.jar },
+    );
+    expect(otherLookup.status).toBe(200);
+    expect(otherLookup.data.submission).toEqual({ status: "unknown" });
 
     // Post 2 more comments to test opaque cursor pagination.
     harness.nowMs += 1000;
@@ -984,6 +1001,15 @@ describe(`Stage 3.5 — Task Timeline v23 contracts (${targetDriver()})`, () => 
     expect(receiptAfterDemote.data.submission).toEqual(sub1.data.submission);
     expect((await summary()).data.summary.accessVersion).not.toBe(initialAccessVersion);
     await harness.db.uow.run(repos => repos.projects.deleteMembership(projectId as never, member.userId));
+    const verifySubmission = await guardRejectedWrite(harness.db, [...taskTargets, "task_comments",
+      "timeline_comment_submissions", "timeline_cursors"], {
+      workspace_id: workspaceId, actor_user_id: member.userId, channel: "web",
+      event_type: "task.comment.create.denied", target_id: taskId, reason_code: "FORBIDDEN",
+    });
+    const inaccessible = await repeatSubmission();
+    expect(inaccessible.status).toBe(404);
+    expect(inaccessible.data).not.toHaveProperty("submission");
+    await verifySubmission();
     for (const denied of [await summary(), await forward(activity.id)]) {
       expect([403, 404]).toContain(denied.status);
       expect(denied.features).toBeNull();

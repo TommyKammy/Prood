@@ -1,3 +1,4 @@
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { createReplayKey } from "@prood/domain";
 import { fixtureWrite } from "../fixture-submission.js";
 import { randomBytes } from "node:crypto";
@@ -407,6 +408,86 @@ async function setupWorkspaceProjectAndTask(harness: TestHarness) {
 }
 
 describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, () => {
+  it.each(["upload", "delete", "restore"])("rechecks attachment %s on replay after membership removal", async action => {
+    const harness = await createHarness();
+    const { workspaceId, member, taskId } = await setupWorkspaceProjectAndTask(harness);
+    const upload = () => uploadViaHttp(harness.app, member.jar, {
+      workspaceId, ownerType: "task", ownerId: taskId, idempotencyKey: "receipt-upload",
+      filename: "receipt.png", mimeType: "image/png", bytes: VALID_PNG,
+    });
+    const initial = await upload();
+    expect(initial.status).toBe(201);
+    const { id } = ((await initial.json()) as UploadAttachmentResponse).attachment;
+    const mutate = (restore: boolean) => harness.app.request(
+      "http://prood.test/api/v1/attachments/" + id + (restore ? "/restore" : ""), {
+        method: restore ? "POST" : "DELETE",
+        headers: { origin: "http://prood.test", cookie: member.jar.toHeader(), "content-type": "application/json",
+          "Idempotency-Key": restore ? "receipt-restore" : "receipt-delete" },
+        body: JSON.stringify({ expectedVersion: restore ? 2 : 1 }),
+      });
+    if (action !== "upload") expect((await mutate(false)).status).toBe(200);
+    if (action === "restore") expect((await mutate(true)).status).toBe(200);
+    const send = () => action === "upload" ? upload() : mutate(action === "restore");
+    const receipt = await send();
+    expect(receipt.status).toBe(200);
+    expect(await receipt.json()).toMatchObject({ idempotentReplay: true });
+    const revoked = await harness.db.kysely.deleteFrom("workspace_memberships")
+      .where("workspace_id", "=", workspaceId).where("user_id", "=", member.userId).executeTakeFirst();
+    expect(Number(revoked.numDeletedRows)).toBe(1);
+    const verify = await guardRejectedWrite(harness.db, ["attachments", ...taskTargets], {
+      workspace_id: action === "upload" ? null : workspaceId, actor_user_id: member.userId, channel: "web",
+      event_type: "attachment." + action + ".denied", target_id: action === "upload" ? null : id,
+      reason_code: "NOT_FOUND",
+    });
+    const denied = await send();
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).not.toHaveProperty("attachment");
+    await verify();
+  });
+
+  it("verifies attachment deletion and restoration audits and unchanged rows on viewer denial", async () => {
+    const harness = await createHarness();
+    const ctx = await setupWorkspaceProjectAndTask(harness);
+    const upload = await uploadViaHttp(harness.app, ctx.member.jar, {
+      workspaceId: ctx.workspaceId, ownerType: "task", ownerId: ctx.taskId,
+      filename: "audit.png", mimeType: "image/png", bytes: VALID_PNG,
+    });
+    expect(upload.status).toBe(201);
+    const { id } = ((await upload.json()) as UploadAttachmentResponse).attachment;
+    const read = () => harness.db.uow.run(repos => repos.attachments.findById(id));
+    for (const [action, method, suffix, version, denied, success] of [
+      ["attachment.delete", "DELETE", "", 1, "attachment.delete.denied", "attachment.deleted"],
+      ["attachment.restore", "POST", "/restore", 2, "attachment.restore.denied", "attachment.restored"],
+    ] as const) {
+      const request = (cookie: string) => harness.app.request(`http://prood.test/api/v1/attachments/${id}${suffix}`, {
+        method, headers: { origin: "http://prood.test", cookie, "content-type": "application/json" },
+        body: JSON.stringify({ expectedVersion: version }),
+      });
+      const events = async () => (await harness.db.uow.run(repos => repos.outbox.listAll()))
+        .filter(e => e.targetId === id && e.action === action);
+      const before = await read();
+      const verifyAttachment = await guardRejectedWrite(harness.db, ["attachments"], {
+        workspace_id: ctx.workspaceId, event_type: denied, channel: "web",
+        actor_user_id: ctx.viewer.userId, target_id: id, reason_code: "FORBIDDEN",
+      });
+      expect((await request(ctx.viewer.jar.toHeader())).status).toBe(403);
+      await verifyAttachment();
+      expect(await read()).toEqual(before);
+      expect(await events()).toEqual([expect.objectContaining({
+        eventType: denied, actorUserId: ctx.viewer.userId, outcome: "denied", reasonCode: "FORBIDDEN",
+      })]);
+      expect((await request(ctx.member.jar.toHeader())).status).toBe(200);
+      const after = await read();
+      expect(after?.version).toBe(version + 1);
+      expect(after?.deletedAt !== null).toBe(method === "DELETE");
+      const recorded = await events();
+      expect(recorded).toHaveLength(2);
+      expect(recorded).toContainEqual(expect.objectContaining({
+        eventType: success, actorUserId: ctx.member.userId, outcome: "succeeded",
+      }));
+    }
+  });
+
   it("uploads, lists, serves via same-origin auth proxy with security headers, enforces revocation/deletion 404, and records audit events", async () => {
     const harness = await createHarness();
     const ctx = await setupWorkspaceProjectAndTask(harness);
@@ -464,6 +545,10 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     expect(storedAfterBad).toHaveLength(0);
 
     // 3. Viewer cannot upload (403); outsider cannot upload (404).
+    const verifyUpload = await guardRejectedWrite(harness.db, ["attachments", ...taskTargets], {
+      workspace_id: ctx.workspaceId, event_type: "attachment.upload.denied", channel: "web",
+      actor_user_id: ctx.viewer.userId, target_id: ctx.taskId, reason_code: "FORBIDDEN",
+    });
     const viewerUpload = await uploadViaHttp(harness.app, ctx.viewer.jar, {
       workspaceId: ctx.workspaceId,
       ownerType: "task",
@@ -473,6 +558,7 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
       bytes: VALID_PNG,
     });
     expect(viewerUpload.status).toBe(403);
+    await verifyUpload();
 
     const outsiderUpload = await uploadViaHttp(harness.app, ctx.outsider.jar, {
       workspaceId: ctx.workspaceId,
@@ -1119,17 +1205,31 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
     if (!moveRes.ok) throw new Error(`moveTask failed: ${moveRes.code}`);
 
     // 3. Download (allowed as member, denied as outsider) and delete (as member) AFTER move.
+    const downloads = async () => (await harness.db.uow.run(r => r.outbox.listAll()))
+      .filter(e => e.targetId === att.id && e.action === "attachment.download");
+    const allowedReceipt = expect.objectContaining({
+      eventType: "attachment.downloaded", actorUserId: ctx.member.userId, targetId: att.id,
+      outcome: "succeeded", reasonCode: null,
+    });
+    const deniedReceipt = (actorUserId: string) => expect.objectContaining({
+      eventType: "attachment.download.denied", actorUserId, targetId: att.id,
+      outcome: "denied", reasonCode: "NOT_FOUND",
+    });
     const dlAllowed = await harness.app.request(
       `http://prood.test/api/v1/attachments/${att.id}`,
       { headers: { cookie: ctx.member.jar.toHeader() } },
     );
     expect(dlAllowed.status).toBe(200);
+    expect(await downloads()).toEqual(expect.arrayContaining([allowedReceipt]));
+    expect(await downloads()).toHaveLength(1);
 
     const dlDenied = await harness.app.request(
       `http://prood.test/api/v1/attachments/${att.id}`,
       { headers: { cookie: ctx.outsider.jar.toHeader() } },
     );
     expect(dlDenied.status).toBe(404);
+    expect(await downloads()).toEqual(expect.arrayContaining([allowedReceipt, deniedReceipt(ctx.outsider.userId)]));
+    expect(await downloads()).toHaveLength(2);
 
     const delRes = await harness.app.request(
       `http://prood.test/api/v1/attachments/${att.id}`,
@@ -1151,6 +1251,8 @@ describe(`Stage 3 PR 17 attachments contracts (${process.env.PROOD_TEST_DB})`, (
       { headers: { cookie: ctx.member.jar.toHeader() } },
     );
     expect(dlPostDelete.status).toBe(404);
+    expect(await downloads()).toEqual(expect.arrayContaining([allowedReceipt, deniedReceipt(ctx.outsider.userId), deniedReceipt(ctx.member.userId)]));
+    expect(await downloads()).toHaveLength(3);
 
     // 4. Inspect audit outbox events for this attachment.
     const events = await harness.db.uow.run(async (repos) =>

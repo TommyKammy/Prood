@@ -423,6 +423,64 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
 
     const server = await startTestHttpServer(db);
 
+    const metadata = server.baseURL + "/.well-known/oauth-authorization-server";
+    const canonical = await fetch(metadata);
+    const alias = await fetch(metadata + "/api/auth");
+    expect(canonical.status).toBe(200);
+    expect(alias.status).toBe(200);
+    const discovery = await canonical.json();
+    expect(Object.keys(discovery).sort()).toEqual([
+      "acr_values_supported",
+      "authorization_endpoint",
+      "authorization_response_iss_parameter_supported",
+      "backchannel_logout_session_supported",
+      "backchannel_logout_supported",
+      "claims_parameter_supported",
+      "claims_supported",
+      "code_challenge_methods_supported",
+      "dpop_signing_alg_values_supported",
+      "end_session_endpoint",
+      "grant_types_supported",
+      "id_token_signing_alg_values_supported",
+      "introspection_endpoint",
+      "introspection_endpoint_auth_methods_supported",
+      "introspection_endpoint_auth_signing_alg_values_supported",
+      "issuer",
+      "jwks_uri",
+      "prompt_values_supported",
+      "registration_endpoint",
+      "request_parameter_supported",
+      "request_uri_parameter_supported",
+      "response_modes_supported",
+      "response_types_supported",
+      "revocation_endpoint",
+      "revocation_endpoint_auth_methods_supported",
+      "revocation_endpoint_auth_signing_alg_values_supported",
+      "scopes_supported",
+      "subject_types_supported",
+      "token_endpoint",
+      "token_endpoint_auth_methods_supported",
+      "token_endpoint_auth_signing_alg_values_supported",
+      "userinfo_endpoint",
+    ]);
+    expect(discovery).toMatchObject({
+      issuer: server.baseURL + "/api/auth",
+      authorization_endpoint: server.baseURL + "/api/auth/oauth2/authorize",
+      code_challenge_methods_supported: expect.arrayContaining(["S256"]),
+    });
+    const resource = server.baseURL + "/.well-known/oauth-protected-resource";
+    for (const path of [resource, resource + "/mcp"]) {
+      const response = await fetch(path);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        resource: server.mcpResource,
+        authorization_servers: [discovery.issuer],
+        scopes_supported: expect.arrayContaining(["prood:read", "prood:write"]),
+        bearer_methods_supported: ["header"],
+      });
+    }
+    expect(await alias.json()).toEqual(discovery);
+
     // Unauthenticated /mcp call must return 401 + RFC 9728 resource_metadata
     const unauthMcpRes = await fetch(server.mcpResource, {
       method: "POST",
@@ -504,6 +562,24 @@ describe(`MCP OAuth 2.1 interoperability with Better Auth & FastMCP (${targetDb}
         expect(blocked.status).toBe(401);
         expect(await blocked.json()).toMatchObject({ code: "INVALID_WORKER_AUTH" });
       }
+    }
+
+    // Exercise the registered wildcard separately from the canonical /mcp endpoint.
+    const nested = new URL(server.mcpResource + "/tools");
+    const anonymous = await fetch(nested, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    });
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get("www-authenticate")).toContain("resource_metadata=");
+    const nestedClient = new Client({ name: "nested-contract", version: "1.0.0" });
+    try {
+      await nestedClient.connect(new StreamableHTTPClientTransport(nested, {
+        requestInit: { headers: { authorization: `Bearer ${accessToken}` } },
+      }));
+      expect((await nestedClient.listTools()).tools.map(tool => tool.name)).toContain("whoami");
+    } finally {
+      await nestedClient.close();
     }
 
     // Connect real @modelcontextprotocol/sdk Client over StreamableHTTPClientTransport

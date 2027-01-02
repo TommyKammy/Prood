@@ -1025,11 +1025,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
             outcome: "denied",
             actor: params.actor,
             targetType: "project",
-            targetId: params.fieldId,
+            targetId: project.id,
             reasonCode: adminAuthz.deniedByDualEnforcement
               ? "ACCESSKIT_DUAL_DENY"
               : "FORBIDDEN",
-            payload: { projectId: project.id, fieldId: params.fieldId },
+            payload: { projectId: project.id },
           });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
@@ -1983,6 +1983,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
           params.actor.userId!,
         );
         if (!membership || membership.role !== "admin") {
+          if (membership) await appendOutbox(repos, {
+            workspaceId, projectId: null, actor: params.actor,
+            eventType: "workspace.custom_field.create.denied", action: "workspace.custom_field.create", outcome: "denied",
+            targetType: "workspace", targetId: workspaceId, reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const nowIso = deps.clock.now().toISOString();
@@ -2084,6 +2089,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
           params.actor.userId!,
         );
         if (!membership || membership.role !== "admin") {
+          if (membership) await appendOutbox(repos, {
+            workspaceId, projectId: null, actor: params.actor,
+            eventType: "workspace.custom_field.update.denied", action: "workspace.custom_field.update", outcome: "denied",
+            targetType: "workspace", targetId: workspaceId, reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const existing = await repos.customFields.findWorkspaceLibraryById(libraryFieldId, {
@@ -2266,6 +2276,11 @@ export function createCustomFieldUseCases(runtime: WorkRuntime,
           params.actor.userId!,
         );
         if (!membership || membership.role !== "admin") {
+          if (membership) await appendOutbox(repos, {
+            workspaceId, projectId: null, actor: params.actor,
+            eventType: "workspace.custom_field.delete.denied", action: "workspace.custom_field.delete", outcome: "denied",
+            targetType: "workspace", targetId: workspaceId, reasonCode: "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const existing = await repos.customFields.findWorkspaceLibraryById(libraryFieldId, {

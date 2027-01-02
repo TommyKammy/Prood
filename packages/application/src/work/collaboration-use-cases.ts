@@ -2876,8 +2876,18 @@ export function createCollaborationUseCases(
         if (!actor.userId) return fail(401, "UNAUTHORIZED", "error.unauthorized");
         const { task, effectiveProject, role } = loaded.ctx;
         const { accessVersion } = await timelineAccess(repos, effectiveProject, role, actor.userId);
-        if (effectiveProject.workspaceId !== workspaceId ||
-            (change && (!canWriteProjectTasks(role) || change.accessVersion !== accessVersion))) {
+        if (effectiveProject.workspaceId !== workspaceId) {
+          return fail(403, "FORBIDDEN", "error.forbidden");
+        }
+        const writable = canWriteProjectTasks(role);
+        if (change && (!writable || change.accessVersion !== accessVersion)) {
+          await appendOutbox(repos, {
+            workspaceId, projectId: effectiveProject.id, actor,
+            eventType: "task.timeline.bookmark.update.denied",
+            action: "task.timeline.bookmark.update", outcome: "denied",
+            targetType: "task", targetId: task.id,
+            reasonCode: writable ? "ACCESS_VERSION_MISMATCH" : "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const key = { workspaceId, taskId: task.id, userId: actor.userId };
@@ -4560,6 +4570,12 @@ export function createCollaborationUseCases(
           legacyAllowed: canWriteProjectTasks(role),
         });
         if (!preRestoreWriteAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: workspaceId, projectId: project.id, actor,
+            eventType: "task.restore.denied", action: "task.restore", outcome: "denied",
+            targetType: "task", targetId: task.id,
+            reasonCode: preRestoreWriteAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
@@ -4641,6 +4657,12 @@ export function createCollaborationUseCases(
           },
         );
         if (!lockedRestoreWriteAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId: workspaceId, projectId: lockedPrimary.id, actor,
+            eventType: "task.restore.denied", action: "task.restore", outcome: "denied",
+            targetType: "task", targetId: task.id,
+            reasonCode: lockedRestoreWriteAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
 
@@ -5008,6 +5030,13 @@ export function createCollaborationUseCases(
           legacyAllowed: canWriteProjectTasks(role),
         });
         if (!taskPurgeDeleteAuthz.allowed) {
+          await appendOutbox(repos, {
+            workspaceId, projectId: project.id, actor,
+            eventType: "task.purge.denied", action: "task.purge", outcome: "denied",
+            targetType: "task", targetId: task.id,
+            reasonCode: taskPurgeDeleteAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN",
+            payload: {},
+          });
           return fail(403, "FORBIDDEN", "error.forbidden");
         }
         const purgedAt = deps.clock.now().toISOString();

@@ -1,3 +1,4 @@
+import { guardRejectedWrite } from "./rejected-write.js";
 import { raceOneEvent } from "./state-race.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -542,6 +543,7 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
     const privTaskId = privTaskRes.data.task.id;
 
     // Existence oracle guard: private-project task write returns 404 (never 403)
+    const verifyDeniedReactionsPost = await guardRejectedWrite(h.db, ["tasks", "task_comments", "task_reactions", "task_comment_reactions"], null);
     expect(
       (
         await h.req(
@@ -552,6 +554,7 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
         )
       ).status,
     ).toBe(404);
+    await verifyDeniedReactionsPost();
     expect(
       (
         await h.req(
@@ -668,6 +671,10 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
     );
     expect(viewerGet.status).toBe(200);
     expect(viewerGet.data.taskReactions[0]?.reactedByMe).toBe(false);
+    const verifyViewerReactionRemoval = await guardRejectedWrite(h.db, ["tasks", "task_comments", "task_reactions", "task_comment_reactions"], {
+      workspace_id: h.wsId, event_type: "task.comment.reaction.remove.denied", channel: "web",
+      actor_user_id: h.viewerUserId, target_id: taskId, reason_code: "FORBIDDEN",
+    }, "task.comment.reaction.remove");
     expect(
       (
         await h.req(
@@ -677,12 +684,16 @@ describe(`Phase 28 PR-B (${targetDb})`, () => {
         )
       ).status,
     ).toBe(403);
+    await verifyViewerReactionRemoval();
 
     // Comment reaction DELETE happy path
     const reactionPath = `/api/v1/tasks/${taskId}/comments/${commentId}/reactions`;
     const removed = await raceOneEvent(h.db, "task.comment.reaction.updated", () =>
       h.req(h.adminJar, "DELETE", reactionPath + "/rocket?workspaceId=" + h.wsId));
     expect(removed.map(r => r.status)).toEqual([200, 200]);
+    const reactionsByComment = (await h.db.uow.run(r => r.outbox.listAll())).filter(e =>
+      e.eventType === "task.comment.reaction.updated" && e.targetId === commentId && e.outcome === "succeeded");
+    expect(reactionsByComment.map(e => e.action).sort()).toEqual(["task.comment.reaction.add", "task.comment.reaction.remove"]);
     const added = await raceOneEvent(h.db, "task.comment.reaction.updated", () =>
       h.req(h.adminJar, "POST", reactionPath + "?workspaceId=" + h.wsId, { emoji: "heart" }));
     expect(added.map(r => r.status)).toEqual([200, 200]);

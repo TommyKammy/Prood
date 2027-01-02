@@ -2,7 +2,10 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 
+import { classifyOrigins, eventBinding, origin } from "./audit-origins.mjs";
+const origins = [];
 const entries = new Map();
+const expressions = new Map();
 
 function unwrap(expr) {
   while (ts.isAsExpression(expr) || ts.isParenthesizedExpression(expr) || ts.isSatisfiesExpression(expr)) {
@@ -57,6 +60,7 @@ function collect(file, path, checker) {
   function add(value, expr) {
     // Keep the concrete-name grammar aligned with the outbox marker test.
     if (expr && !/^[a-zA-Z][\w.-]*$/.test(value)) unresolved(expr);
+    if (expr) origins.push({ event: value, ...origin(expr, file) });
     const files = entries.get(value) ?? new Set();
     files.add(path);
     entries.set(value, files);
@@ -98,6 +102,22 @@ function collect(file, path, checker) {
     return unresolved(expr);
   }
 
+  // A finite map describes possible names, not proof that every branch ran.
+  // Resolve the local binding at each use, never a same-named declaration elsewhere.
+  function describeExpression(expr) {
+    const ref = ts.isElementAccessExpression(expr) ? expr.expression : expr;
+    if (ts.isCallExpression(expr) && path === "packages/features/task-timeline/browser/index.ts" &&
+        expr.getText() === 'key.slice("eventType.".length)') return "表示辞書のキー";
+    if (ts.isElementAccessExpression(expr) && !ts.isIdentifier(ref)) return "要確認";
+    if (!ts.isIdentifier(ref)) return "値の受け渡し";
+    const binding = eventBinding(expr, declaration, unwrap, literalValues, unresolved, path);
+    if (binding) {
+      for (const event of binding.names) origins.push({ event, ...origin(expr, file) });
+      return binding.label;
+    }
+    return ref.text === "eventType" ? "値の受け渡し" : "要確認";
+  }
+
   function record(node) {
     const expr = unwrap(node);
     if (ts.isConditionalExpression(expr)) {
@@ -130,7 +150,14 @@ function collect(file, path, checker) {
         !(ts.isElementAccessExpression(expr) && expr.expression.getText().endsWith("_EVENT_MAP")) &&
         !(ts.isPropertyAccessExpression(expr) && ["eventType", "event_type"].includes(expr.name.text)) &&
         text !== 'key.slice("eventType.".length)') unresolved(expr);
-    add("式 " + text.replaceAll("|", "&#124;").replaceAll("`", "ˋ"));
+    const key = "式 " + text.replaceAll("|", "&#124;").replaceAll("`", "ˋ");
+    add(key);
+    origins.push({ event: key, ...origin(expr, file) });
+    const sources = expressions.get(key) ?? new Map();
+    const descriptions = sources.get(path) ?? new Set();
+    descriptions.add(describeExpression(expr));
+    sources.set(path, descriptions);
+    expressions.set(key, sources);
   }
 
   function visit(n) {
@@ -180,15 +207,27 @@ const program = ts.createProgram(sources, {
 const checker = program.getTypeChecker();
 for (const path of sources) collect(program.getSourceFile(path), path, checker);
 
+function sourceLink(key, path) {
+  const link = `[${path.split("/").pop()}](../${path})`;
+  const descriptions = expressions.get(key)?.get(path);
+  return descriptions ? link + "（" + [...descriptions].sort().join("；") + "）" : link;
+}
+
+const classified = classifyOrigins(origins);
+const labels = { audit: "監査", realtime: "リアルタイム", display: "表示", delivery: "配送",
+  declaration: "定義のみ", expression: "式", unclassified: "要確認" };
+const purposes = new Map(classified.map(row => [row.event, labels[row.purpose]]));
 const output = [
   "# イベント種別と参照元", "",
-  "scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを広く収集し、転送処理やリアルタイム専用も含める。動的な種別は呼出引数と対応表から展開し、中継や定数参照は式として併記する。全種別に共通の保存規則を適用する。", "",
-  "| 種別または式 | 定義・参照 |", "|---|---|",
+  "scripts/audit-inventory.mjs で生成。eventType を持つオブジェクトを広く収集し、転送処理やリアルタイム専用も含める。動的な種別は呼出引数と対応表から展開し、中継や定数参照は式として併記する。全種別に共通の保存規則を適用する。自動化結果とルール操作は記録処理に到達する候補に絞る。監査はOutboxへの記録経路を優先した分類であり、全操作の試験合格を意味しない。", "",
+  "| 種別または式 | 用途 | 定義・参照 |", "|---|---|---|",
   ...[...entries.keys()].sort().map(key =>
-    `| \`${key}\` | ${[...entries.get(key)].sort().map(p => `[${p.split("/").pop()}](../${p})`).join(" ")} |`), ""
+    `| \`${key}\` | ${purposes.get(key)} | ${[...entries.get(key)].sort().map(p => sourceLink(key, p)).join(" ")} |`), ""
 ].join("\n");
 const path = "docs/audit-inventory.md";
-if (process.argv.includes("--check")) {
+if (process.argv.includes("--origins")) {
+  console.log(JSON.stringify(classified));
+} else if (process.argv.includes("--check")) {
   const saved = readFileSync(path, "utf8");
   if (output !== saved) {
     const rows = new Set(saved.split("\n"));

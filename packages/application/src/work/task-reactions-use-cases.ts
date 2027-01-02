@@ -111,7 +111,7 @@ export function createTaskReactionsUseCases(runtime: WorkRuntime) {
     repos: TransactionRepositories,
     actor: AuditActorContext,
     taskRef: string,
-    mode: "read" | "write",
+    mode: "read" | "write" | "removeCommentReaction" | "removeTaskReaction" | "addCommentReaction",
     workspaceFilter?: WorkspaceId,
   ) {
     if (!actor.userId) {
@@ -125,7 +125,7 @@ export function createTaskReactionsUseCases(runtime: WorkRuntime) {
     }
     const resolved = await resolveTaskRefInTx<never>(repos, actor, taskRef, {
       ...(workspaceFilter ? { workspaceId: workspaceFilter } : {}),
-      ...(mode === "write" ? { lockForWrite: true } : {}),
+      ...(mode !== "read" ? { lockForWrite: true } : {}),
     });
     if (!resolved.found) {
       return {
@@ -155,7 +155,7 @@ export function createTaskReactionsUseCases(runtime: WorkRuntime) {
         >,
       };
     }
-    if (mode === "write") {
+    if (mode !== "read") {
       const writeAuthz = await evaluateProjectAuthz(repos, actor, effectiveProject, {
         resourceType: "task",
         resourceId: task.id,
@@ -164,6 +164,18 @@ export function createTaskReactionsUseCases(runtime: WorkRuntime) {
         legacyAllowed: canWriteProjectTasks(role),
       });
       if (!writeAuthz.allowed) {
+        if (mode !== "write") {
+          await appendOutbox(repos, {
+            workspaceId: task.workspaceId, projectId: effectiveProject.id, actor,
+            eventType: mode === "removeTaskReaction" ? "task.reaction.remove.denied"
+              : mode === "addCommentReaction" ? "task.comment.reaction.add.denied" : "task.comment.reaction.remove.denied",
+            action: mode === "removeTaskReaction" ? "task.reaction.remove"
+              : mode === "addCommentReaction" ? "task.comment.reaction.add" : "task.comment.reaction.remove",
+            outcome: "denied",
+            targetType: "task", targetId: task.id,
+            reasonCode: writeAuthz.deniedByDualEnforcement ? "ACCESSKIT_DUAL_DENY" : "FORBIDDEN", payload: {},
+          });
+        }
         return {
           ok: false as const,
           result: fail<never>(403, "FORBIDDEN", "error.forbidden") as Extract<
@@ -313,7 +325,7 @@ export function createTaskReactionsUseCases(runtime: WorkRuntime) {
           repos,
           actor,
           taskRef,
-          "write",
+          "removeTaskReaction",
           opts?.workspaceId,
         );
         if (!ctx.ok) return ctx.result;
@@ -367,7 +379,7 @@ export function createTaskReactionsUseCases(runtime: WorkRuntime) {
           repos,
           actor,
           taskRef,
-          "write",
+          "addCommentReaction",
           opts?.workspaceId,
         );
         if (!ctx.ok) return ctx.result;
@@ -435,7 +447,7 @@ export function createTaskReactionsUseCases(runtime: WorkRuntime) {
           repos,
           actor,
           taskRef,
-          "write",
+          "removeCommentReaction",
           opts?.workspaceId,
         );
         if (!ctx.ok) return ctx.result;

@@ -1,5 +1,5 @@
 import { fixtureWrite } from "../fixture-submission.js";
-import { guardRejectedWrite } from "./rejected-write.js";
+import { guardRejectedWrite, taskTargets } from "./rejected-write.js";
 import { grantTestClient } from "../grant-mcp.js";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -299,6 +299,10 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     ).data.project;
 
     // Viewer cannot create template (403)
+    const verifyDeniedTaskTemplatesPost = await guardRejectedWrite(h.db, ["task_templates"], {
+      workspace_id: wsId, event_type: "task_template.create.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: wsId, reason_code: "FORBIDDEN",
+    }, "task_template.create");
     const viewerCreate = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -310,6 +314,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       },
     );
     expect(viewerCreate.status).toBe(403);
+    await verifyDeniedTaskTemplatesPost();
 
     // Member creates project-scoped template on devProject
     const createdTplRes = await api<TaskTemplateResponse>(
@@ -351,6 +356,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
         )
       ).status,
     ).toBe(403);
+    const verifyForeignTemplateEdit = await guardRejectedWrite(h.db, ["task_templates"], null);
     expect(
       (
         await api<ApiErrorResponse>(
@@ -362,6 +368,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
         )
       ).status,
     ).toBe(404);
+    await verifyForeignTemplateEdit();
 
     const verifyEdit = await guardRejectedWrite(h.db, ["task_templates"]);
     expect((await api(h, member.jar, "PATCH", `/api/v1/task-templates/${tpl.id}`,
@@ -551,6 +558,14 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     );
     expect(delRes.status).toBe(200);
     expect(delRes.data.deleted).toBe(true);
+    const taskAudits = await h.db.uow.run(repos => repos.outbox.listByWorkspace(wsId));
+    for (const [eventType, actorUserId] of [
+      ["task_template.created", member.userId], ["task_template.updated", member.userId],
+      ["task_template.applied", admin.userId], ["task_template.deleted", admin.userId],
+    ] as const) {
+      expect(taskAudits.filter(e => e.targetId === tpl.id && e.eventType === eventType), eventType)
+        .toEqual([expect.objectContaining({ actorUserId, outcome: "succeeded", targetType: "task_template" })]);
+    }
 
     // Moving a template-applied task into a private project blocks idempotent replay for a non-member
     const privMemberTpl = (
@@ -581,6 +596,10 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       },
     );
     expect(moveRes.status).toBe(200);
+    const verifyPrivateReplay = await guardRejectedWrite(h.db, [...taskTargets, "task_templates", "issue_key_counters"], {
+      workspace_id: wsId, actor_user_id: member.userId, channel: "web",
+      event_type: "task.read.denied", target_id: memberApplied.data.task.id, reason_code: "FORBIDDEN",
+    });
     const replayAfterPrivateMove = await api<ApiErrorResponse>(
       h,
       member.jar,
@@ -589,6 +608,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       { idempotencyKey: "member-move-isolation" },
     );
     expect(replayAfterPrivateMove.status).toBe(404);
+    await verifyPrivateReplay();
   });
 
   it("snapshots projects (including Dev project inherited subtasks -> general template) and applies ProjectTemplate cleanly", async () => {
@@ -662,6 +682,10 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     );
     expect(ptCreate.status).toBe(201);
     const pt = ptCreate.data.template;
+    const listedProjects = await api<{ templates: { id: string }[] }>(
+      h, admin.jar, "GET", `/api/v1/workspaces/${wsId}/project-templates`);
+    expect(listedProjects.status).toBe(200);
+    expect(listedProjects.data.templates.map(template => template.id)).toContain(pt.id);
     expect(pt.payload.kind).toBe("general");
     expect(pt.payload.sections.map((s) => s.name)).toContain("Design");
     expect(pt.payload.tasks).toHaveLength(1);
@@ -669,6 +693,10 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     expect(pt.payload.tasks[0]!.subtasks[0]!.title).toBe("Review typography");
 
     // Viewer cannot apply project template -> 403 + project.create.denied
+    const verifyDeniedApplyPost = await guardRejectedWrite(h.db, ["project_templates", "project_template_versions", "projects", "project_sections", "project_memberships", ...taskTargets], {
+      workspace_id: wsId, event_type: "project.create.denied", channel: "web",
+      actor_user_id: viewer.userId, target_id: wsId, reason_code: "FORBIDDEN",
+    });
     const viewerApply = await api<ApiErrorResponse>(
       h,
       viewer.jar,
@@ -677,6 +705,7 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
       { name: "Blocked Project" },
     );
     expect(viewerApply.status).toBe(403);
+    await verifyDeniedApplyPost();
 
     // Apply project template with shifted baseDate
     const applied = await api<ApplyProjectTemplateResponse>(
@@ -751,15 +780,29 @@ describe("Stage 5A PR 35 Contracts: Task & Project Templates", () => {
     expect(staleDelPt.status).toBe(409);
     await verifyProject();
 
+    const renamed = await api<ProjectTemplateResponse>(h, admin.jar, "PATCH", templatePath,
+      { name: "Updated snapshot", expectedVersion: pt.version });
+    expect(renamed.status).toBe(200);
+    expect(renamed.data.template).toMatchObject({ id: pt.id, name: "Updated snapshot", version: pt.version + 1 });
+
     const delPt = await api<DeleteProjectTemplateResponse>(
       h,
       admin.jar,
       "DELETE",
       `/api/v1/project-templates/${pt.id}`,
-      { expectedVersion: 1 },
+      { expectedVersion: renamed.data.template.version },
     );
     expect(delPt.status).toBe(200);
     expect(delPt.data.deleted).toBe(true);
+    const projectAudits = await h.db.uow.run(repos => repos.outbox.listByWorkspace(wsId));
+    for (const eventType of [
+      "project_template.created", "project_template.updated", "project_template.applied", "project_template.deleted",
+    ]) {
+      expect(projectAudits.filter(e => e.targetId === pt.id && e.eventType === eventType), eventType)
+        .toEqual([expect.objectContaining({
+          actorUserId: admin.userId, outcome: "succeeded", targetType: "project_template",
+        })]);
+    }
 
     // Oversized subtask snapshot (>30 subtasks under 1 parent) must reject with 400 rather than truncating
     for (let i = 0; i < 30; i += 1) {

@@ -1040,6 +1040,14 @@ describe(`Stage 5C PR 43 (5C-02) Enterprise IdP & MCP External Token Verificatio
       `${server.baseURL}/.well-known/oauth-protected-resource/mcp`,
     );
     expect(prMcpRes.status).toBe(200);
+    expect(await prMcpRes.json()).toEqual(prMeta);
+    expect(prMeta).toEqual({
+      resource: server.mcpResource,
+      authorization_servers: [oidc.issuer],
+      scopes_supported: expect.arrayContaining([MCP_READ_SCOPE, MCP_WRITE_SCOPE]),
+      bearer_methods_supported: ["header"],
+    });
+    expect((await fetch(server.baseURL + "/.well-known/oauth-authorization-server/api/auth")).status).toBe(404);
 
     const asRes = await fetch(
       `${server.baseURL}/.well-known/oauth-authorization-server`,

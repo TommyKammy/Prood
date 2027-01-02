@@ -316,6 +316,32 @@ describe("createProodWorker (unit)", () => {
     }
   });
 
+  it("runs the due-soon timer only when enabled and stops polling on shutdown", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const enabled of [false, true]) {
+        const list = vi.fn(async () => []);
+        const repos = { ...createFakeRepos(), taskFollowers: { ...createFakeRepos().taskFollowers,
+          listAllWorkspaceTimezones: list } };
+        const worker = createProodWorker({
+          uow: createFakeUow(repos), dueSoonEnabled: enabled, dueSoonIntervalMs: 1000,
+          retentionEnabled: false, approvalExpiryEnabled: false, schedulesEnabled: false,
+        });
+        try {
+          await worker.start();
+          await vi.advanceTimersByTimeAsync(2000);
+          expect(list).toHaveBeenCalledTimes(enabled ? 2 : 0);
+        } finally {
+          await worker.stop();
+        }
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(list).toHaveBeenCalledTimes(enabled ? 2 : 0);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("signals failed exports, staleness at 15 minutes and recovery on retry", async () => {
     vi.useFakeTimers();
     const write = vi.fn(async () => new Date().toISOString());
@@ -332,6 +358,9 @@ describe("createProodWorker (unit)", () => {
       expect((await worker.getMetrics()).recoveryExport?.stale).toBe(true);
       await vi.advanceTimersByTimeAsync(300000);
       expect(worker.getHealth().ok).toBe(true);
+      expect(write).toHaveBeenCalledTimes(3);
+      await worker.stop();
+      await vi.advanceTimersByTimeAsync(600000);
       expect(write).toHaveBeenCalledTimes(3);
     } finally {
       await worker.stop();
