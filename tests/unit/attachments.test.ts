@@ -517,6 +517,17 @@ describe("PR 17 storage adapters (LocalFS & S3-compatible SigV4)", () => {
       maxBytes: 2097152,
       uploadGraceMs: 120_000,
     });
+
+    for (const [env, expected] of [
+      [{ PROOD_ATTACHMENT_DELETED_RETENTION_SECONDS: "2.592e6" }, "PROOD_ATTACHMENT_DELETED_RETENTION_SECONDS"],
+      [{ PROOD_ATTACHMENT_DELETED_RETENTION_SECONDS: "2592000.0" }, "PROOD_ATTACHMENT_DELETED_RETENTION_SECONDS"],
+      [{ PROOD_ATTACHMENT_DELETED_RETENTION_SECONDS: "9007199254740991" }, "PROOD_ATTACHMENT_DELETED_RETENTION_SECONDS"],
+      [{ PROOD_ATTACHMENT_UPLOAD_GRACE_SECONDS: "1e3" }, "PROOD_ATTACHMENT_UPLOAD_GRACE_SECONDS"],
+      [{ PROOD_ATTACHMENT_UPLOAD_GRACE_SECONDS: "9007199254740991" }, "PROOD_ATTACHMENT_UPLOAD_GRACE_SECONDS"],
+    ] as const) {
+      expect(() => resolveAttachmentLimitsFromEnv(env)).toThrow(RangeError);
+      expect(() => resolveAttachmentLimitsFromEnv(env)).toThrow(expected);
+    }
   });
 
   it("maps attachment audit actions to deterministic Retraced CRUD classifications", () => {

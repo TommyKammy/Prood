@@ -1,7 +1,17 @@
 import {
+  DEFAULT_ATTACHMENT_DELETED_RETENTION_MS,
+  DEFAULT_ATTACHMENT_UPLOAD_GRACE_MS,
+  DEFAULT_RETENTION_POLICY,
+  RESERVED_RETENTION_POLICY_FIELDS,
   createAttachmentGcUseCase,
   createRetentionPurgeUseCase,
   retentionCutoffs,
+  retentionPolicyToWindows,
+  validateRetentionPolicy,
+  validateRetentionWindows,
+  type AttachmentGcBacklogSnapshot,
+  type ReplayBacklogSnapshot,
+  type RetentionPolicyConfig,
   type RetentionProgress,
   createSystemIdGenerator,
   createWorkUseCases,
@@ -82,7 +92,13 @@ export interface WorkerRetentionState {
   runCount: number;
   lastRunAt: string | null;
   lastResult: RetentionPurgeResult | null;
+  lastAttachmentGc?: AttachmentGcResult | null;
+  policy?: RetentionPolicyConfig;
+  effectiveWindows?: Required<RetentionWindows>;
+  reservedPolicyFields?: readonly (typeof RESERVED_RETENTION_POLICY_FIELDS)[number][];
   progress?: RetentionProgress | null;
+  replayBacklog?: ReplayBacklogSnapshot | null;
+  attachmentGcBacklog?: AttachmentGcBacklogSnapshot | null;
   stalled?: boolean;
   cleanupOverdue?: boolean;
 }
@@ -131,6 +147,7 @@ export interface ProodWorkerOptions {
   maxRetryDelayMs?: number;
   recoveryExport?: () => Promise<string>;
   retentionIntervalMs?: number;
+  retentionPolicy?: RetentionPolicyConfig;
   retentionWindows?: RetentionWindows;
   recoverWorkerJobs?: () => Promise<void>;
   retentionEnabled?: boolean;
@@ -187,11 +204,18 @@ export interface ProodWorkerOptions {
   onError?: (error: unknown, phase: WorkerPhase) => void;
 }
 
+export interface WorkerHealthRetentionSummary {
+  readonly enabled: boolean;
+  readonly stalled: boolean;
+  readonly lastRunAt: string | null;
+}
+
 export interface WorkerHealthSnapshot {
   readonly poll?: PollProgress;
   readonly ok: boolean;
   readonly workerId: string;
   readonly running: boolean;
+  readonly retention?: WorkerHealthRetentionSummary;
   readonly lastError: { phase: WorkerPhase; message: string } | null;
 }
 
@@ -223,6 +247,8 @@ export const DEFAULT_MAX_OUTBOX_ATTEMPTS = 25;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
 export const DEFAULT_MAX_RETRY_DELAY_MS = 300_000;
 const DEFAULT_RETENTION_INTERVAL_MS = 60_000;
+const RETENTION_DAY_MS = 86_400_000;
+const RETENTION_STALLED_MS = 15 * 60_000;
 
 export interface WorkerOutboxRetryEnvOptions {
   maxOutboxAttempts?: number;
@@ -385,12 +411,27 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     options.workerId?.trim() ||
     `wrk_${idGenerator.next("out").slice("out_".length)}`;
 
+  const effectiveUploadGraceMs =
+    options.attachmentGc?.uploadGraceMs ?? DEFAULT_ATTACHMENT_UPLOAD_GRACE_MS;
+  const effectiveDeletedRetentionMs =
+    options.attachmentGc?.deletedRetentionMs ??
+    DEFAULT_ATTACHMENT_DELETED_RETENTION_MS;
+  const retentionPolicy: RetentionPolicyConfig = validateRetentionPolicy(
+    options.retentionPolicy ?? DEFAULT_RETENTION_POLICY,
+    {
+      attachmentDeletedRetentionMs: effectiveDeletedRetentionMs,
+      attachmentUploadGraceMs: effectiveUploadGraceMs,
+    },
+  );
+  const effectiveRetentionWindows = validateRetentionWindows({
+    ...retentionPolicyToWindows(retentionPolicy),
+    ...(options.retentionWindows ?? {}),
+  });
+
   const retentionPurge = createRetentionPurgeUseCase({
     uow: options.uow,
     clock,
-    ...(options.retentionWindows === undefined
-      ? {}
-      : { windows: options.retentionWindows }),
+    windows: effectiveRetentionWindows,
   });
 
   const attachmentGc = options.attachmentStorage
@@ -398,12 +439,8 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         uow: options.uow,
         storage: options.attachmentStorage,
         clock,
-        ...(options.attachmentGc?.uploadGraceMs !== undefined
-          ? { uploadGraceMs: options.attachmentGc.uploadGraceMs }
-          : {}),
-        ...(options.attachmentGc?.deletedRetentionMs !== undefined
-          ? { deletedRetentionMs: options.attachmentGc.deletedRetentionMs }
-          : {}),
+        uploadGraceMs: effectiveUploadGraceMs,
+        deletedRetentionMs: effectiveDeletedRetentionMs,
         ...(options.attachmentGc?.limit !== undefined
           ? { limit: options.attachmentGc.limit }
           : {}),
@@ -470,7 +507,13 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     runCount: 0,
     lastRunAt: null,
     lastResult: null,
+    lastAttachmentGc: null,
+    policy: { ...retentionPolicy },
+    effectiveWindows: { ...effectiveRetentionWindows },
+    reservedPolicyFields: [...RESERVED_RETENTION_POLICY_FIELDS],
   };
+  let lastRetentionSuccessMs: number | null = null;
+  let startedAtMs: number | null = null;
   let lastError: ProodWorkerMetrics["lastError"] = null;
   let running = false;
   let pollDueAt: number | null = null;
@@ -927,16 +970,27 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       recoveryError = new Error("Worker assignment recovery failed", { cause: error });
     }
     const result = await retentionPurge.purge({ nowIso });
-    if (attachmentGc) await runAttachmentGcOnce();
+    const attachmentGcResult = attachmentGc ? await runAttachmentGcOnce() : null;
     await options.uow.run(async repos => {
       if (!repos.retention) return;
       await repos.retention.collectReplayReceipts();
-      const cutoffs = retentionCutoffs(new Date(nowIso));
+      const cutoffs = retentionCutoffs(new Date(nowIso), retentionPolicy);
       if (options.transientRetention) {
         await repos.retention.collectTransient(cutoffs, options.transientRetention.introducedAt);
       }
       await repos.retention.checkpoint(cutoffs);
     });
+    const runMs = Date.parse(nowIso);
+    if (Number.isFinite(runMs)) {
+      lastRetentionSuccessMs =
+        lastRetentionSuccessMs === null
+          ? runMs
+          : Math.max(lastRetentionSuccessMs, runMs);
+    }
+    retentionState = {
+      ...retentionState,
+      lastAttachmentGc: attachmentGcResult,
+    };
     if (recoveryError) throw recoveryError;
     counters.retentionRuns += 1;
     retentionState = {
@@ -949,12 +1003,21 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
   }
 
   async function runRetentionOnce(): Promise<RetentionPurgeResult> {
-    try {
-      return await runRetentionCore();
-    } catch (error) {
-      reportError(error, "retention");
-      throw error;
-    }
+    const task = (async () => {
+      try {
+        return await runRetentionCore();
+      } catch (error) {
+        reportError(error, "retention");
+        throw error;
+      }
+    })();
+    track(
+      task.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+    return task;
   }
 
   const resolvedBackpressurePolicy =
@@ -968,18 +1031,47 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     return !lastExport || Date.now() - Date.parse(lastExport) >= 900_000;
   }
 
+  function retentionStalledInMemory(): boolean {
+    if (!retentionEnabled) {
+      return false;
+    }
+    const nowMs = clock.now().getTime();
+    if (lastRetentionSuccessMs !== null) {
+      return nowMs < lastRetentionSuccessMs || nowMs - lastRetentionSuccessMs >= RETENTION_STALLED_MS;
+    }
+    if (startedAtMs !== null) {
+      return nowMs < startedAtMs || nowMs - startedAtMs >= RETENTION_STALLED_MS;
+    }
+    return false;
+  }
+
   function getHealth(): WorkerHealthSnapshot {
     return {
       poll: pollProgress(),
       ok: running && (!options.recoveryExport || (!exportFailed && !exportStale())),
       workerId,
       running,
+      retention: {
+        enabled: retentionEnabled,
+        stalled: retentionStalledInMemory(),
+        lastRunAt: retentionState.lastRunAt,
+      },
       lastError,
     };
   }
 
   async function getMetrics(): Promise<ProodWorkerMetrics> {
     const nowIso = clock.now().toISOString();
+    const nowMs = Date.parse(nowIso);
+    const gcBacklogCutoffs = {
+      deletingBefore: new Date(nowMs - RETENTION_DAY_MS).toISOString(),
+      deletedReadyBefore: new Date(
+        nowMs - effectiveDeletedRetentionMs - RETENTION_DAY_MS,
+      ).toISOString(),
+      uploadingBefore: new Date(
+        nowMs - effectiveUploadGraceMs - RETENTION_DAY_MS,
+      ).toISOString(),
+    };
     const queues = await runRead(async (repos) => {
       const outbox = repos.outbox.getQueueStats
         ? await repos.outbox.getQueueStats(nowIso)
@@ -997,7 +1089,22 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         ? await repos.ai.getExecutionStats(nowIso)
         : null;
       const progress = await repos.retention?.progress();
-      return { outbox, automation, schedules, email, ai, progress };
+      const replayBacklog = repos.retention?.replayBacklog
+        ? await repos.retention.replayBacklog()
+        : undefined;
+      const attachmentGcBacklog = repos.retention?.attachmentGcBacklog
+        ? await repos.retention.attachmentGcBacklog(gcBacklogCutoffs)
+        : undefined;
+      return {
+        outbox,
+        automation,
+        schedules,
+        email,
+        ai,
+        progress,
+        replayBacklog,
+        attachmentGcBacklog,
+      };
     });
     let enrichedOutbox: WorkerOutboxMetrics | null = null;
     if (queues.outbox) {
@@ -1043,13 +1150,22 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       } } : {}),
       retention: {
         ...retentionState,
+        policy: { ...retentionPolicy },
+        effectiveWindows: { ...effectiveRetentionWindows },
+        reservedPolicyFields: [...RESERVED_RETENTION_POLICY_FIELDS],
+        ...(queues.replayBacklog === undefined
+          ? {}
+          : { replayBacklog: queues.replayBacklog }),
+        ...(queues.attachmentGcBacklog === undefined
+          ? {}
+          : { attachmentGcBacklog: queues.attachmentGcBacklog }),
         ...(queues.progress === undefined ? {} : {
           progress: queues.progress,
           cleanupOverdue: !!options.transientRetention &&
             Date.parse(options.transientRetention.introducedAt) <= Date.parse(nowIso) - 31 * 86_400_000 &&
             (queues.progress?.counts.overdueTransient ?? 0) > 0,
           stalled: !queues.progress || !(Date.parse(queues.progress.lastSuccess) <= Date.parse(nowIso)) ||
-            Date.parse(nowIso) - Date.parse(queues.progress.lastSuccess) >= 15 * 60_000,
+            Date.parse(nowIso) - Date.parse(queues.progress.lastSuccess) >= RETENTION_STALLED_MS,
         }),
       },
       telemetry: options.telemetry?.getHealthSnapshot?.() ?? null,
@@ -1181,6 +1297,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       }, 600_000);
     }
     lastPollCompletedAt = null;
+    startedAtMs = clock.now().getTime();
     running = true;
     schedulePoll(0);
     scheduleRetention();
@@ -1198,6 +1315,7 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       return;
     }
     running = false;
+    startedAtMs = null;
     if (exportTimer) clearInterval(exportTimer);
     if (pollTimer !== undefined) {
       clearTimeout(pollTimer);
@@ -1212,6 +1330,11 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       dueSoonTimer = undefined;
     }
     await Promise.allSettled([...inFlight]);
+    lastRetentionSuccessMs = null;
+    retentionState = {
+      ...retentionState,
+      lastRunAt: null,
+    };
   }
 
   return {

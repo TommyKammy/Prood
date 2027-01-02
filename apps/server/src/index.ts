@@ -27,8 +27,10 @@ import {
   createSystemIdGenerator,
   createWorkflowApprovalUseCases,
   createWorkUseCases,
+  getRetentionPolicyWarnings,
   isDevelopmentOrTest,
   resolveAuditBackpressurePolicyFromEnv,
+  resolveRetentionPolicyFromEnv,
   type Clock,
   type PostgresTxidGuardMode,
   type TelemetryPort,
@@ -2001,6 +2003,14 @@ export async function startNodeServer(): Promise<void> {
 
     const attachmentStorage = createAttachmentStorageFromEnv(process.env);
     const attachmentLimits = resolveAttachmentLimitsFromEnv(process.env);
+    const retentionPolicy = resolveRetentionPolicyFromEnv(process.env, {
+      ...(attachmentLimits.deletedRetentionMs !== undefined
+        ? { attachmentDeletedRetentionMs: attachmentLimits.deletedRetentionMs }
+        : {}),
+    });
+    for (const warning of getRetentionPolicyWarnings(retentionPolicy)) {
+      console.warn(`[prood-server] ${warning}`);
+    }
 
     const parsedNoteMaxBytes = parseOptionalPositiveInt(
       process.env.PROOD_NOTE_MAX_BYTES,
@@ -2196,6 +2206,7 @@ export async function startNodeServer(): Promise<void> {
           telemetry,
           auditBackpressure,
           auditBackpressurePolicy,
+          retentionPolicy,
           ...embeddedWorkerRetryOptions,
           ...(embeddedOutboxDispatcher
             ? { outboxDispatcher: embeddedOutboxDispatcher }

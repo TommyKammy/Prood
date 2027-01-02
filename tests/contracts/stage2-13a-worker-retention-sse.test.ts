@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  DEFAULT_RETENTION_POLICY,
   buildInitialCursor,
   createRealtimeHub,
   createRealtimeUseCases,
@@ -13,6 +14,7 @@ import {
   createSystemIdGenerator,
   createWorkUseCases,
   encodeRealtimeCursor,
+  type AttachmentStoragePort,
   type AuthPort,
   type Delivery,
   type RealtimeHub,
@@ -38,6 +40,7 @@ import {
 } from "@prood/domain";
 import { createBetterAuthAdapter } from "@prood/integration-better-auth";
 import {
+  buildAttachmentGcBacklogQuery,
   isPersistenceError,
   type KyselyBackedDatabaseClient,
 } from "@prood/persistence-common";
@@ -57,7 +60,11 @@ import {
   shutdownServerResources,
   type RealtimeAppOptions,
 } from "@prood/server";
-import { createProodWorker, DraflowDispatchError } from "@prood/worker";
+import {
+  createProodWorker,
+  DraflowDispatchError,
+  startWorkerMetricsServer,
+} from "@prood/worker";
 import { enableExampleDomainSignups } from "./v12-helpers.js";
 
 const targetDb = process.env.PROOD_TEST_DB as DbDriverKind | undefined;
@@ -1549,6 +1556,635 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
     await worker(c.unread).runRetentionOnce();
     expect(await countAll(db, "retention_audit_archive")).toBe(0);
     await db.close();
+  });
+
+  it("applies custom retentionPolicy cutoffs and windows independently of defaults", async () => {
+    const db = (await createIsolatedDb()).openClient();
+    await db.migrate();
+    const ids = createSystemIdGenerator();
+    const workspaceId = await seedWorkspace(db, ids, { slug: "custom-policy" });
+    const now = new Date("2026-06-15T12:00:00.000Z");
+    const clock = createTestClock(now.toISOString());
+    const daysAgo = (days: number) =>
+      new Date(now.getTime() - days * DAY_MS).toISOString();
+    const policy = {
+      ...DEFAULT_RETENTION_POLICY,
+      archiveYears: 2,
+      auditYears: 3,
+      trashDays: 10,
+      inboxReadDays: 5,
+      inboxUnreadDays: 15,
+      recentItemsDays: 7,
+      outboxDeliveredDays: 5,
+      realtimeEventsDays: 2,
+      aiExecutionLogsDays: 32,
+      aiProposalsDays: 10,
+    };
+    const cutoffs = retentionCutoffs(now, policy);
+    const uid = ids.next("usr");
+    await db.kysely.insertInto("users").values({
+      id: uid,
+      display_name: "Custom Policy User",
+      email: "custom-policy@example.test",
+      disabled_at: null,
+      tokens_valid_after: null,
+      created_at: daysAgo(120),
+      updated_at: daysAgo(120),
+    }).execute();
+
+    // Projects: 2.5 years old expires under archiveYears=2, 1.5 years old stays.
+    const expiredProj = await seedProject(db, ids, workspaceId, "Expired");
+    const keptProj = await seedProject(db, ids, workspaceId, "Kept");
+    await db.kysely.updateTable("projects")
+      .set({ archived_at: "2023-12-01T00:00:00.000Z" })
+      .where("id", "=", expiredProj).execute();
+    await db.kysely.updateTable("projects")
+      .set({ archived_at: "2024-12-01T00:00:00.000Z" })
+      .where("id", "=", keptProj).execute();
+
+    // Trash tasks: 11d ago expires under trashDays=10, 9d ago stays.
+    const makeTask = (id: string, projectId: string, deletedAt: string | null) => ({
+      id,
+      workspace_id: workspaceId,
+      project_id: projectId,
+      parent_task_id: null,
+      status_id: null,
+      title: id,
+      description: "",
+      assignee_id: null,
+      created_by: null,
+      due_on: null,
+      completed_at: null,
+      deleted_at: deletedAt,
+      position: 0,
+      created_at: daysAgo(30),
+      updated_at: daysAgo(30),
+    });
+    await db.kysely.insertInto("tasks").values([
+      makeTask(ids.next("tsk"), keptProj, daysAgo(11)),
+      makeTask(ids.next("tsk"), keptProj, daysAgo(9)),
+    ]).execute();
+
+    // Inbox: read 6d ago (expires under 5d), read 4d ago (kept), unread 16d ago (expires under 15d).
+    const makeInbox = (id: string, createdAt: string, readAt: string | null) => ({
+      id,
+      workspace_id: workspaceId,
+      recipient_user_id: uid,
+      kind: "mention" as const,
+      actor_user_id: null,
+      project_id: null,
+      task_id: null,
+      comment_id: null,
+      approval_id: null,
+      message_id: null,
+      reply_id: null,
+      title: id,
+      body_preview: "",
+      read_at: readAt,
+      archived_at: null,
+      dedupe_key: null,
+      created_at: createdAt,
+    });
+    await db.kysely.insertInto("inbox_items").values([
+      makeInbox("inb_exp_read", daysAgo(6), daysAgo(6)),
+      makeInbox("inb_keep_read", daysAgo(4), daysAgo(4)),
+      makeInbox("inb_exp_unread", daysAgo(16), null),
+    ]).execute();
+
+    // Recent: 8d ago expires under 7d, 6d ago kept.
+    await db.kysely.insertInto("user_recent_items").values([
+      { user_id: uid, workspace_id: workspaceId, target_type: "project", target_id: expiredProj, last_opened_at: daysAgo(8) },
+      { user_id: uid, workspace_id: workspaceId, target_type: "project", target_id: keptProj, last_opened_at: daysAgo(6) },
+    ]).execute();
+
+    // Outbox delivered: 6d ago purged under outboxDeliveredDays=5, 4d ago kept.
+    const oldOutbox = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId: keptProj,
+      occurredAt: "2024-01-01T00:00:00.000Z", // 2.5y old: survives auditYears=3 despite archiveYears=2
+    }));
+    const newOutbox = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId: keptProj,
+      occurredAt: daysAgo(4),
+    }));
+    await db.kysely.updateTable("outbox_events")
+      .set({ delivery_status: "delivered", delivered_at: daysAgo(6) })
+      .where("event_id", "=", oldOutbox).execute();
+    await db.kysely.updateTable("outbox_events")
+      .set({ delivery_status: "delivered", delivered_at: daysAgo(4) })
+      .where("event_id", "=", newOutbox).execute();
+
+    // Audit archive: 3.5y old purged under auditYears=3 when transientRetention is enabled.
+    const ancientAudit = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId: keptProj,
+      occurredAt: "2022-12-01T00:00:00.000Z",
+    }));
+    await db.kysely.updateTable("outbox_events")
+      .set({ delivery_status: "delivered", delivered_at: "2022-12-01T00:00:00.000Z" })
+      .where("event_id", "=", ancientAudit).execute();
+    await executePostgresRaw(
+      db,
+      `INSERT INTO retention_audit_archive (
+        event_id, schema_version, workspace_id, project_id, event_type,
+        action, outcome, actor_user_id, actor_type, channel,
+        target_type, target_id, reason_code, payload_json, occurred_at
+      )
+      SELECT
+        event_id, schema_version, workspace_id, project_id, event_type,
+        action, outcome, actor_user_id, actor_type, channel,
+        target_type, target_id, reason_code, payload_json, occurred_at
+      FROM outbox_events WHERE event_id = '${ancientAudit}'`,
+    );
+
+    // Realtime events: 3d ago purged under realtimeEventsDays=2, 1d ago kept.
+    await db.kysely.insertInto("realtime_events").values([
+      {
+        workspace_id: workspaceId,
+        project_id: keptProj,
+        event_id: ids.next("evt"),
+        event_type: "task.updated",
+        target_type: "task",
+        target_id: null,
+        payload_json: "{}",
+        occurred_at: daysAgo(3),
+        created_at: daysAgo(3),
+      },
+      {
+        workspace_id: workspaceId,
+        project_id: keptProj,
+        event_id: ids.next("evt"),
+        event_type: "task.updated",
+        target_type: "task",
+        target_id: null,
+        payload_json: "{}",
+        occurred_at: daysAgo(1),
+        created_at: daysAgo(1),
+      },
+    ]).execute();
+
+    const preview = await db.uow.run((r) => r.retention!.preview(cutoffs));
+    expect(preview).toMatchObject({
+      projects: 1,
+      trashTasks: 1,
+      inbox: 2,
+      recent: 1,
+    });
+
+    // AI execution logs: 33d old purged under aiExecutionLogsDays=32, 31d old kept.
+    await db.kysely.insertInto("ai_execution_logs").values([
+      {
+        id: "ail_exp_33d",
+        workspace_id: workspaceId,
+        project_id: keptProj,
+        actor_user_id: uid,
+        purpose: "task_summary" as const,
+        model: "gpt-test",
+        target_type: "project" as const,
+        target_id: keptProj,
+        outcome: "succeeded" as const,
+        prompt_tokens: 1,
+        completion_tokens: 1,
+        total_tokens: 2,
+        estimated_cost_micros: 1,
+        result_note_id: null,
+        result_proposal_id: null,
+        error_code: null,
+        lease_expires_at: null,
+        created_at: daysAgo(33),
+      },
+      {
+        id: "ail_keep_31d",
+        workspace_id: workspaceId,
+        project_id: keptProj,
+        actor_user_id: uid,
+        purpose: "task_summary" as const,
+        model: "gpt-test",
+        target_type: "project" as const,
+        target_id: keptProj,
+        outcome: "succeeded" as const,
+        prompt_tokens: 1,
+        completion_tokens: 1,
+        total_tokens: 2,
+        estimated_cost_micros: 1,
+        result_note_id: null,
+        result_proposal_id: null,
+        error_code: null,
+        lease_expires_at: null,
+        created_at: daysAgo(31),
+      },
+    ]).execute();
+
+    // Fixed 30-day introduction grace MUST stay anchored to 30d even when trashDays=10.
+    const graceWorker = createProodWorker({
+      uow: db.uow,
+      clock,
+      workerId: "custom-policy-grace-worker",
+      retentionPolicy: policy,
+      transientRetention: { introducedAt: daysAgo(29) },
+      onError: () => {},
+    });
+    const graceResult = await graceWorker.runRetentionOnce();
+    expect(graceResult.aiExecutionLogsPurged).toBe(1);
+    expect(await countAll(db, "inbox_items")).toBe(3);
+
+    const customWorker = createProodWorker({
+      uow: db.uow,
+      clock,
+      workerId: "custom-policy-worker",
+      retentionPolicy: policy,
+      transientRetention: { introducedAt: daysAgo(30) },
+      onError: () => {},
+    });
+    const result = await customWorker.runRetentionOnce();
+    expect(result.outboxDeliveredPurged).toBe(0);
+    expect(graceResult.outboxDeliveredPurged).toBe(2);
+    expect(graceResult.realtimeEventsPurged).toBe(1);
+    expect(
+      await db.kysely.selectFrom("ai_execution_logs").select("id").execute(),
+    ).toEqual([{ id: "ail_keep_31d" }]);
+
+    const remainingOutbox = await db.kysely.selectFrom("outbox_events").select("event_id").execute();
+    expect(remainingOutbox).toEqual([{ event_id: newOutbox }]);
+
+    // 2.5y old event stays in audit archive (auditYears=3); newOutbox is backfilled by checkpoint;
+    // 3.5y old ancientAudit is purged under auditYears=3.
+    const remainingAuditIds = (
+      await executePostgresRaw<{ event_id: string }>(
+        db,
+        "SELECT event_id FROM retention_audit_archive",
+      )
+    ).map((r) => r.event_id);
+    expect(remainingAuditIds).toContain(oldOutbox);
+    expect(remainingAuditIds).toContain(newOutbox);
+    expect(remainingAuditIds).not.toContain(ancientAudit);
+
+    expect(await countAll(db, "realtime_events")).toBe(1);
+    const remainingInbox = await db.kysely.selectFrom("inbox_items").select("id").execute();
+    expect(remainingInbox).toEqual([{ id: "inb_keep_read" }]);
+    expect(await countAll(db, "user_recent_items")).toBe(1);
+    await db.close();
+  });
+
+  it("exposes replayBacklog, attachmentGcBacklog, and stalled recovery on /healthz and /metrics", async () => {
+    const db = (await createIsolatedDb()).openClient();
+    await db.migrate();
+    const ids = createSystemIdGenerator();
+    const workspaceId = await seedWorkspace(db, ids, { slug: "metrics-exposure" });
+    const projectId = await seedProject(db, ids, workspaceId, "Metrics");
+    const uid = ids.next("usr");
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const clock = createTestClock(nowIso);
+    const agoFromNow = (ms: number) => new Date(nowMs - ms).toISOString();
+
+    await db.kysely.insertInto("users").values({
+      id: uid,
+      display_name: "Metrics User",
+      email: "metrics-user@example.test",
+      disabled_at: null,
+      tokens_valid_after: null,
+      created_at: agoFromNow(60 * DAY_MS),
+      updated_at: agoFromNow(60 * DAY_MS),
+    }).execute();
+
+    // Seed expired idempotency_records and business_app_requests (relative to real DB clock).
+    const oldestReplayAt = agoFromNow(3 * DAY_MS);
+    await db.kysely.insertInto("idempotency_records").values({
+      actor_user_id: uid,
+      operation: "task.create",
+      idempotency_key: "exp_key_1",
+      request_fingerprint: "fp",
+      workspace_id: workspaceId,
+      project_id: projectId,
+      target_type: "task",
+      target_id: ids.next("tsk"),
+      response_json: "{}",
+      created_at: agoFromNow(60 * DAY_MS),
+      replay_expires_at: agoFromNow(30 * DAY_MS),
+      replay_retain_until: agoFromNow(2 * DAY_MS),
+    }).execute();
+
+    const appId = "app_metrics_test";
+    await db.kysely.insertInto("business_apps").values({
+      id: appId,
+      workspace_id: workspaceId,
+      display_name: "Metrics App",
+      origin: "https://app.example.test",
+      owner_id: uid,
+      status: "active",
+      operations_json: "[]",
+      project_ids_json: "[]",
+      version: 1,
+    }).execute();
+    await db.kysely.insertInto("business_app_requests").values({
+      app_id: appId,
+      operation: "task.create",
+      key_digest: "d".repeat(64),
+      fingerprint: "fp",
+      requester_digest: null,
+      task_id: null,
+      result: "{}",
+      task_version: 1,
+      state: "succeeded",
+      expires_at: oldestReplayAt,
+    }).execute();
+
+    // Seed 3 overdue attachment rows (one for each GC category).
+    const taskId = ids.next("tsk");
+    await db.kysely.insertInto("tasks").values({
+      id: taskId,
+      workspace_id: workspaceId,
+      project_id: projectId,
+      parent_task_id: null,
+      status_id: null,
+      title: "Attachment Host",
+      description: "",
+      assignee_id: null,
+      created_by: null,
+      due_on: null,
+      completed_at: null,
+      position: 0,
+      created_at: agoFromNow(60 * DAY_MS),
+      updated_at: agoFromNow(60 * DAY_MS),
+    }).execute();
+    const attDeleting = ids.next("att");
+    const attDeleted = ids.next("att");
+    const attUploading = ids.next("att");
+    const oldestDeletedAt = agoFromNow(32 * DAY_MS);
+    await db.kysely.insertInto("attachments").values([
+      {
+        id: attDeleting,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        owner_type: "task",
+        owner_id: taskId,
+        storage_key: `ws/${workspaceId}/${attDeleting}`,
+        filename: "del.bin",
+        declared_mime: "application/octet-stream",
+        verified_mime: "application/octet-stream",
+        is_inline_image: 0,
+        size_bytes: 1,
+        sha256: "a".repeat(64),
+        upload_status: "deleting",
+        version: 1,
+        uploaded_by: uid,
+        idempotency_actor_id: null,
+        idempotency_key: null,
+        created_at: agoFromNow(40 * DAY_MS),
+        updated_at: agoFromNow(2 * DAY_MS),
+        deleted_at: agoFromNow(35 * DAY_MS),
+      },
+      {
+        id: attDeleted,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        owner_type: "task",
+        owner_id: taskId,
+        storage_key: `ws/${workspaceId}/${attDeleted}`,
+        filename: "soft.bin",
+        declared_mime: "application/octet-stream",
+        verified_mime: "application/octet-stream",
+        is_inline_image: 0,
+        size_bytes: 1,
+        sha256: "b".repeat(64),
+        upload_status: "ready",
+        version: 1,
+        uploaded_by: uid,
+        idempotency_actor_id: null,
+        idempotency_key: null,
+        created_at: agoFromNow(40 * DAY_MS),
+        updated_at: oldestDeletedAt,
+        deleted_at: oldestDeletedAt,
+      },
+      {
+        id: attUploading,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        owner_type: "task",
+        owner_id: taskId,
+        storage_key: `ws/${workspaceId}/${attUploading}`,
+        filename: "up.bin",
+        declared_mime: "application/octet-stream",
+        verified_mime: "application/octet-stream",
+        is_inline_image: 0,
+        size_bytes: 1,
+        sha256: "c".repeat(64),
+        upload_status: "uploading",
+        version: 1,
+        uploaded_by: uid,
+        idempotency_actor_id: null,
+        idempotency_key: null,
+        created_at: agoFromNow(2 * DAY_MS),
+        updated_at: agoFromNow(2 * DAY_MS),
+        deleted_at: null,
+      },
+      // Retained controls (must NOT be counted as overdue)
+      {
+        id: ids.next("att"),
+        workspace_id: workspaceId,
+        project_id: projectId,
+        owner_type: "task",
+        owner_id: taskId,
+        storage_key: `ws/${workspaceId}/keep-active`,
+        filename: "active.bin",
+        declared_mime: "application/octet-stream",
+        verified_mime: "application/octet-stream",
+        is_inline_image: 0,
+        size_bytes: 1,
+        sha256: "d".repeat(64),
+        upload_status: "ready",
+        version: 1,
+        uploaded_by: uid,
+        idempotency_actor_id: null,
+        idempotency_key: null,
+        created_at: agoFromNow(60 * DAY_MS),
+        updated_at: agoFromNow(60 * DAY_MS),
+        deleted_at: null,
+      },
+      {
+        id: ids.next("att"),
+        workspace_id: workspaceId,
+        project_id: projectId,
+        owner_type: "task",
+        owner_id: taskId,
+        storage_key: `ws/${workspaceId}/keep-soft`,
+        filename: "soft-recent.bin",
+        declared_mime: "application/octet-stream",
+        verified_mime: "application/octet-stream",
+        is_inline_image: 0,
+        size_bytes: 1,
+        sha256: "e".repeat(64),
+        upload_status: "ready",
+        version: 1,
+        uploaded_by: uid,
+        idempotency_actor_id: null,
+        idempotency_key: null,
+        created_at: agoFromNow(20 * DAY_MS),
+        updated_at: agoFromNow(10 * DAY_MS),
+        deleted_at: agoFromNow(10 * DAY_MS),
+      },
+      {
+        id: ids.next("att"),
+        workspace_id: workspaceId,
+        project_id: projectId,
+        owner_type: "task",
+        owner_id: taskId,
+        storage_key: `ws/${workspaceId}/keep-uploading`,
+        filename: "up-recent.bin",
+        declared_mime: "application/octet-stream",
+        verified_mime: "application/octet-stream",
+        is_inline_image: 0,
+        size_bytes: 1,
+        sha256: "f".repeat(64),
+        upload_status: "uploading",
+        version: 1,
+        uploaded_by: uid,
+        idempotency_actor_id: null,
+        idempotency_key: null,
+        created_at: agoFromNow(10 * 60_000),
+        updated_at: agoFromNow(10 * 60_000),
+        deleted_at: null,
+      },
+    ]).execute();
+
+    const deletedKeys: string[] = [];
+    const fakeStorage: AttachmentStoragePort = {
+      backend: "memory",
+      put: async () => {},
+      get: async () => null,
+      delete: async (key) => {
+        deletedKeys.push(key);
+        return true;
+      },
+      list: async function* () {},
+    };
+
+    const worker = createProodWorker({
+      uow: db.uow,
+      clock,
+      workerId: "metrics-worker",
+      pollIntervalMs: 3_600_000,
+      retentionIntervalMs: 3_600_000,
+      schedulesEnabled: false,
+      approvalExpiryEnabled: false,
+      dueSoonEnabled: false,
+      attachmentStorage: fakeStorage,
+      onError: () => {},
+    });
+    await worker.start();
+    const metricsServer = await startWorkerMetricsServer({ worker, port: 0 });
+    try {
+      const initialMetrics = await (await fetch(`${metricsServer.url}/metrics`)).json() as {
+        retention: {
+          stalled: boolean;
+          policy: { archiveYears: number; trashDays: number };
+          replayBacklog: { count: number; oldest: string | null };
+          attachmentGcBacklog: {
+            overdueDeleting: number;
+            overdueExpiredDeleted: number;
+            overdueExpiredUploading: number;
+            oldestOverdueAt: string | null;
+          };
+        };
+      };
+      expect(initialMetrics.retention.stalled).toBe(true);
+      expect(initialMetrics.retention.policy).toMatchObject({
+        archiveYears: 5,
+        trashDays: 30,
+      });
+      expect(initialMetrics.retention.replayBacklog).toEqual({
+        count: 2,
+        oldest: oldestReplayAt,
+      });
+      expect(initialMetrics.retention.attachmentGcBacklog).toEqual({
+        overdueDeleting: 1,
+        overdueExpiredDeleted: 1,
+        overdueExpiredUploading: 1,
+        oldestOverdueAt: oldestDeletedAt,
+      });
+
+      // Advance clock 15m -> /healthz reports stalled=true while remaining HTTP 200.
+      clock.advanceMs(15 * 60_000);
+      const healthRes = await fetch(`${metricsServer.url}/healthz`);
+      expect(healthRes.status).toBe(200);
+      const healthJson = await healthRes.json() as {
+        ok: boolean;
+        retention: { enabled: boolean; stalled: boolean };
+      };
+      expect(healthJson.ok).toBe(true);
+      expect(healthJson.retention).toMatchObject({ enabled: true, stalled: true });
+
+      // Run retention -> drains replay backlog, purges overdue attachments, clears stalled.
+      await worker.runRetentionOnce();
+      const afterMetrics = await (await fetch(`${metricsServer.url}/metrics`)).json() as {
+        retention: {
+          stalled: boolean;
+          replayBacklog: { count: number; oldest: string | null };
+          attachmentGcBacklog: {
+            overdueDeleting: number;
+            overdueExpiredDeleted: number;
+            overdueExpiredUploading: number;
+            oldestOverdueAt: string | null;
+          };
+          lastAttachmentGc: { deletingPurged: number } | null;
+        };
+      };
+      expect(afterMetrics.retention.stalled).toBe(false);
+      expect(afterMetrics.retention.replayBacklog).toEqual({ count: 0, oldest: null });
+      expect(afterMetrics.retention.attachmentGcBacklog).toEqual({
+        overdueDeleting: 0,
+        overdueExpiredDeleted: 0,
+        overdueExpiredUploading: 0,
+        oldestOverdueAt: null,
+      });
+      expect(afterMetrics.retention.lastAttachmentGc?.deletingPurged).toBe(3);
+      expect(deletedKeys.sort()).toEqual([
+        `ws/${workspaceId}/${attDeleted}`,
+        `ws/${workspaceId}/${attDeleting}`,
+        `ws/${workspaceId}/${attUploading}`,
+      ].sort());
+
+      const survivingStorageKeys = (
+        await db.kysely
+          .selectFrom("attachments")
+          .select("storage_key")
+          .execute()
+      ).map((row) => row.storage_key).sort();
+      expect(survivingStorageKeys).toEqual([
+        `ws/${workspaceId}/keep-active`,
+        `ws/${workspaceId}/keep-soft`,
+        `ws/${workspaceId}/keep-uploading`,
+      ]);
+
+      if (db.driver === "sqlite") {
+        const compiled = buildAttachmentGcBacklogQuery("sqlite", {
+          deletingBefore: agoFromNow(DAY_MS),
+          deletedReadyBefore: agoFromNow(31 * DAY_MS),
+          uploadingBefore: agoFromNow(DAY_MS + 3_600_000),
+        }).compile(db.kysely);
+        const plan = await executePostgresRaw<{ detail: string }>(
+          db,
+          `EXPLAIN QUERY PLAN ${compiled.sql}`,
+          [...compiled.parameters],
+        );
+        const details = plan.map((r) => r.detail).join(" ");
+        expect(details).toContain("attachments_deleted_idx");
+        expect(details).not.toMatch(/\bSCAN attachments\b/);
+      }
+
+      const healthRecovered = await (await fetch(`${metricsServer.url}/healthz`)).json() as {
+        ok: boolean;
+        retention: { stalled: boolean };
+      };
+      expect(healthRecovered.ok).toBe(true);
+      expect(healthRecovered.retention.stalled).toBe(false);
+    } finally {
+      await metricsServer.close();
+      await worker.stop();
+      await db.close();
+    }
   });
 
   it("purges each independent retention window without FK violations, early receipt loss, or cross-tenant interference, including a 220-row SQLite chunk", async () => {

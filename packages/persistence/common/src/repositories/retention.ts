@@ -1,10 +1,19 @@
-import type { RetentionRepository, RetentionPreview, RetentionCutoffs } from "@prood/application";
+import type { AttachmentGcBacklogCutoffs, RetentionRepository, RetentionPreview, RetentionCutoffs } from "@prood/application";
+import type { DbDriverKind } from "@prood/contracts";
 import { sql, type RawBuilder } from "kysely";
-import { collectReplayReceipts } from "../replay-policy.js";
+import { collectReplayReceipts, replayBacklog as readReplayBacklog } from "../replay-policy.js";
 import { runQuery, type KyselyRepoContext } from "./shared.js";
 
+function agedWith(column: RawBuilder<unknown>, cutoff: string, leapStart: string | null, leapEnd: string | null) {
+  return sql`(${column} <= ${cutoff} OR COALESCE(${column} BETWEEN ${leapStart} AND ${leapEnd}, FALSE))`;
+}
+
 export function aged(column: RawBuilder<unknown>, c: RetentionCutoffs) {
-  return sql`(${column} <= ${c.fiveYears} OR COALESCE(${column} BETWEEN ${c.leapStart} AND ${c.leapEnd}, FALSE))`;
+  return agedWith(column, c.archiveCutoff, c.archiveLeapStart, c.archiveLeapEnd);
+}
+
+export function agedAudit(column: RawBuilder<unknown>, c: RetentionCutoffs) {
+  return agedWith(column, c.auditCutoff, c.auditLeapStart, c.auditLeapEnd);
 }
 
 // Only projected audit fields, never the business snapshot or transport errors.
@@ -20,11 +29,64 @@ export async function archiveAudit(ctx: KyselyRepoContext, filter: RawBuilder<un
   `.execute(ctx.executor), ctx.mapError, ctx.assertActive);
 }
 
+export function buildAttachmentGcBacklogQuery(
+  driver: DbDriverKind,
+  cutoffs: AttachmentGcBacklogCutoffs,
+) {
+  // Force SQLite to use attachments_deleted_idx for the soft-deleted branch
+  // so fresh un-analyzed DBs do not scan all active ready attachments.
+  const deletedIndex =
+    driver === "sqlite" ? sql.raw("INDEXED BY attachments_deleted_idx") : sql``;
+  return sql<{
+    overdueDeleting: string | number;
+    overdueExpiredDeleted: string | number;
+    overdueExpiredUploading: string | number;
+    oldestOverdueAt: string | null;
+  }>`
+    SELECT
+      deleting.cnt AS "overdueDeleting",
+      soft_deleted.cnt AS "overdueExpiredDeleted",
+      uploading.cnt AS "overdueExpiredUploading",
+      (
+        SELECT MIN(ts) FROM (
+          SELECT deleting.oldest AS ts
+          UNION ALL SELECT soft_deleted.oldest AS ts
+          UNION ALL SELECT uploading.oldest AS ts
+        ) oldest_rows
+        WHERE ts IS NOT NULL
+      ) AS "oldestOverdueAt"
+    FROM
+      (SELECT count(*) AS cnt, min(updated_at) AS oldest FROM attachments
+        WHERE upload_status = 'deleting' AND updated_at <= ${cutoffs.deletingBefore}) deleting,
+      (SELECT count(*) AS cnt, min(deleted_at) AS oldest FROM attachments ${deletedIndex}
+        WHERE upload_status = 'ready' AND deleted_at IS NOT NULL AND deleted_at <= ${cutoffs.deletedReadyBefore}) soft_deleted,
+      (SELECT count(*) AS cnt, min(created_at) AS oldest FROM attachments
+        WHERE upload_status = 'uploading' AND created_at <= ${cutoffs.uploadingBefore}) uploading
+  `;
+}
+
 export function retentionRepository(ctx: KyselyRepoContext): RetentionRepository {
   const { executor, mapError, assertActive } = ctx;
   return {
     async collectReplayReceipts() {
       await runQuery(() => collectReplayReceipts(executor, ctx.driver), mapError, assertActive);
+    },
+    async replayBacklog() {
+      return runQuery(() => readReplayBacklog(executor, ctx.driver), mapError, assertActive);
+    },
+    async attachmentGcBacklog(cutoffs) {
+      const result = await runQuery(
+        () => buildAttachmentGcBacklogQuery(ctx.driver, cutoffs).execute(executor),
+        mapError,
+        assertActive,
+      );
+      const row = result.rows[0]!;
+      return {
+        overdueDeleting: Number(row.overdueDeleting),
+        overdueExpiredDeleted: Number(row.overdueExpiredDeleted),
+        overdueExpiredUploading: Number(row.overdueExpiredUploading),
+        oldestOverdueAt: row.oldestOverdueAt ?? null,
+      };
     },
     async progress() {
       const result = await runQuery(() => sql<{last_success: string; last_preview: string; counts_json: string}>`
@@ -39,7 +101,7 @@ export function retentionRepository(ctx: KyselyRepoContext): RetentionRepository
 
     async checkpoint(c) {
       // Backfill pending and failed deliveries too, without claiming dispatch success.
-      await archiveAudit(ctx, sql`NOT ${aged(sql`o.occurred_at`, c)}
+      await archiveAudit(ctx, sql`NOT ${agedAudit(sql`o.occurred_at`, c)}
         AND NOT EXISTS (SELECT 1 FROM retention_audit_archive a WHERE a.event_id=o.event_id)
         ORDER BY o.occurred_at, o.event_id LIMIT 500`);
       const prev = await this.progress();
@@ -56,28 +118,29 @@ export function retentionRepository(ctx: KyselyRepoContext): RetentionRepository
     },
 
     async collectTransient(c, introducedAt) {
-      if (!Number.isFinite(Date.parse(introducedAt)) || Date.parse(introducedAt) > Date.parse(c.month)) return;
+      // Keep the 30-day introduction grace independent of customizable trashDays.
+      if (!Number.isFinite(Date.parse(introducedAt)) || Date.parse(introducedAt) > Date.parse(c.replayResponse)) return;
       // Recheck the predicates at delete time. No project, trash or replay data here.
-      const inbox = sql`(read_at <= ${c.month} OR created_at <= ${c.unread})`;
+      const inbox = sql`(read_at <= ${c.inboxRead} OR created_at <= ${c.inboxUnread})`;
       await runQuery(() => sql`DELETE FROM inbox_items WHERE ${inbox}
         AND id IN (SELECT id FROM inbox_items WHERE ${inbox} ORDER BY created_at,id LIMIT 500)
       `.execute(executor), mapError, assertActive);
-      await runQuery(() => sql`DELETE FROM user_recent_items WHERE last_opened_at <= ${c.month}
+      await runQuery(() => sql`DELETE FROM user_recent_items WHERE last_opened_at <= ${c.recent}
         AND (workspace_id,user_id,target_type,target_id) IN (
           SELECT workspace_id,user_id,target_type,target_id FROM user_recent_items
-          WHERE last_opened_at <= ${c.month} ORDER BY last_opened_at LIMIT 500)
+          WHERE last_opened_at <= ${c.recent} ORDER BY last_opened_at LIMIT 500)
       `.execute(executor), mapError, assertActive);
       await runQuery(() => sql`DELETE FROM timeline_cursors WHERE expires_at <= ${c.at}
         AND token IN (SELECT token FROM timeline_cursors WHERE expires_at <= ${c.at}
           ORDER BY expires_at LIMIT 500)
       `.execute(executor), mapError, assertActive);
       // This standalone store is itself the local audit archive. A refusal
-      // bucket remains in scope until its last event reaches five years.
-      await runQuery(() => sql`DELETE FROM worker_audit WHERE ${aged(sql`last_at`, c)} AND id IN (
-        SELECT id FROM worker_audit WHERE ${aged(sql`last_at`, c)} ORDER BY last_at,id LIMIT 500)
+      // bucket remains in scope until its last event reaches the audit retention period.
+      await runQuery(() => sql`DELETE FROM worker_audit WHERE ${agedAudit(sql`last_at`, c)} AND id IN (
+        SELECT id FROM worker_audit WHERE ${agedAudit(sql`last_at`, c)} ORDER BY last_at,id LIMIT 500)
       `.execute(executor), mapError, assertActive);
       await runQuery(() => sql`DELETE FROM retention_audit_archive WHERE event_id IN (
-        SELECT event_id FROM retention_audit_archive WHERE ${aged(sql`occurred_at`, c)}
+        SELECT event_id FROM retention_audit_archive WHERE ${agedAudit(sql`occurred_at`, c)}
         ORDER BY occurred_at LIMIT 500)
       `.execute(executor), mapError, assertActive);
     },
@@ -103,18 +166,18 @@ export function retentionRepository(ctx: KyselyRepoContext): RetentionRepository
             )) AS tasks,
           (SELECT count(*) FROM notes n JOIN expired p
             ON p.id=n.project_id AND p.workspace_id=n.workspace_id WHERE n.deleted_at IS NULL) AS notes,
-          (SELECT count(*) FROM tasks WHERE deleted_at <= ${c.month}) AS "trashTasks",
-          (SELECT count(*) FROM notes WHERE deleted_at <= ${c.month}) AS "trashNotes",
-          (SELECT count(*) FROM inbox_items WHERE read_at <= ${c.month}
-            OR created_at <= ${c.unread}) AS inbox,
-          (SELECT count(*) FROM user_recent_items WHERE last_opened_at <= ${c.month}) AS recent,
+          (SELECT count(*) FROM tasks WHERE deleted_at <= ${c.trash}) AS "trashTasks",
+          (SELECT count(*) FROM notes WHERE deleted_at <= ${c.trash}) AS "trashNotes",
+          (SELECT count(*) FROM inbox_items WHERE read_at <= ${c.inboxRead}
+            OR created_at <= ${c.inboxUnread}) AS inbox,
+          (SELECT count(*) FROM user_recent_items WHERE last_opened_at <= ${c.recent}) AS recent,
           (SELECT count(*) FROM timeline_cursors WHERE expires_at <= ${c.at}) AS cursors,
           ((SELECT count(*) FROM timeline_cursors WHERE expires_at <= ${c.warn})
-            + (SELECT count(*) FROM user_recent_items WHERE last_opened_at <= ${c.overdueMonth})
-            + (SELECT count(*) FROM inbox_items WHERE read_at <= ${c.overdueMonth}
+            + (SELECT count(*) FROM user_recent_items WHERE last_opened_at <= ${c.overdueRecent})
+            + (SELECT count(*) FROM inbox_items WHERE read_at <= ${c.overdueInboxRead}
               OR created_at <= ${c.overdueUnread})) AS "overdueTransient",
-          (SELECT count(*) FROM idempotency_records WHERE created_at <= ${c.month}) AS responses,
-          (SELECT count(*) FROM users WHERE disabled_at <= ${c.month}) AS "disabledUsers",
+          (SELECT count(*) FROM idempotency_records WHERE created_at <= ${c.replayResponse}) AS responses,
+          (SELECT count(*) FROM users WHERE disabled_at <= ${c.disabledUserReview}) AS "disabledUsers",
           (SELECT count(*) FROM automation_deliveries WHERE dispatch_uncertain=1
             AND run_id IS NULL AND created_at <= ${c.warn}) AS "unknownDay",
           (SELECT count(*) FROM automation_deliveries WHERE dispatch_uncertain=1

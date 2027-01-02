@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 import {
   createRealtimeUseCases,
   createSystemIdGenerator,
+  getRetentionPolicyWarnings,
   resolveAuditBackpressurePolicyFromEnv,
+  resolveRetentionPolicyFromEnv,
   type Clock,
   type PostgresTxidGuardMode,
 } from "@prood/application";
@@ -200,6 +202,14 @@ export async function startWorkerProcess(
         ...(processOptions.fetch ? { fetch: processOptions.fetch } : {}),
       });
     const attachmentLimits = resolveAttachmentLimitsFromEnv(env);
+    const retentionPolicy = resolveRetentionPolicyFromEnv(env, {
+      ...(attachmentLimits.deletedRetentionMs !== undefined
+        ? { attachmentDeletedRetentionMs: attachmentLimits.deletedRetentionMs }
+        : {}),
+    });
+    for (const warning of getRetentionPolicyWarnings(retentionPolicy)) {
+      console.warn(`[prood-worker] ${warning}`);
+    }
 
     const authzEvaluator =
       processOptions.authzEvaluator ?? createProodAccessKitEvaluatorFromEnv(env);
@@ -217,6 +227,7 @@ export async function startWorkerProcess(
       authzEvaluator,
       telemetry,
       auditBackpressurePolicy,
+      retentionPolicy,
       ...retryOptions,
       ...(processOptions.clock ? { clock: processOptions.clock } : {}),
       ...(outboxDispatcher ? { outboxDispatcher } : {}),

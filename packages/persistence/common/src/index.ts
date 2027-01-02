@@ -14,6 +14,7 @@ export { businessAppMigration, businessAppAuthMigration, businessAppOperationMig
 export { taskActivityMigration } from "./task-activity.js";
 export { timelineIndexMigration } from "./timeline-index.js";
 export * from "./repositories.js";
+export { buildAttachmentGcBacklogQuery } from "./repositories/retention.js";
 export * from "./retry.js";
 export * from "./schema.js";
 export * from "./task-filter.js";

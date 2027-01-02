@@ -80,10 +80,10 @@ function resolveBeforeIso(
   if (windowMs === undefined) {
     return undefined;
   }
-  if (!Number.isFinite(windowMs) || windowMs < 0) {
+  if (!Number.isSafeInteger(windowMs) || windowMs < 0) {
     throw new RangeError(`Invalid retention window: ${windowMs}`);
   }
-  return new Date(nowMs - Math.trunc(windowMs)).toISOString();
+  return new Date(nowMs - windowMs).toISOString();
 }
 
 /**

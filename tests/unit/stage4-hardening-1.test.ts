@@ -340,6 +340,12 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
         ok: isRunning,
         workerId: "wrk_test_metrics",
         running: isRunning,
+        retention: {
+          enabled: true,
+          stalled: false,
+          lastRunAt: "2026-01-01T00:00:00.000Z",
+          secretField: secret,
+        } as unknown as NonNullable<ProodWorkerMetrics["retention"]> & { stalled: boolean; lastRunAt: string | null },
         lastError,
       }),
       getMetrics: async (): Promise<ProodWorkerMetrics> => ({
@@ -397,7 +403,56 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
           approvalExpiredCount: 0,
         },
         retention: {
-          enabled: true, runCount: 0, lastRunAt: null, lastResult: null,
+          enabled: true, runCount: 1, lastRunAt: "2026-01-01T00:00:00.000Z",
+          lastResult: JSON.parse(JSON.stringify({
+            nowIso: "2026-01-01T00:00:00.000Z",
+            outboxDeliveredPurged: 4,
+            automationDeliveriesPurged: 1,
+            automationReceipts: {
+              deletedReceipts: 2,
+              deletedChecks: 3,
+              deletedDeliveries: 5,
+              nestedSecret: secret,
+            },
+            realtimeEventsPurged: 6,
+            emailNotificationsPurged: 7,
+            scheduledJobRunsPurged: 8,
+            aiExecutionLogsPurged: secret,
+            aiProposalsPurged: 9,
+            csvExportJobsPurged: 10,
+            extraSecret: secret,
+          })),
+          stalled: false,
+          cleanupOverdue: false,
+          policy: JSON.parse(JSON.stringify({ archiveYears: 5, trashDays: 30, [secret]: 99, auditYears: secret })),
+        effectiveWindows: JSON.parse(JSON.stringify({
+          outboxDeliveredMs: 2592000000,
+          aiExecutionLogsMs: 3888000000,
+          extraSecret: secret,
+          realtimeEventsMs: secret,
+        })),
+        reservedPolicyFields: JSON.parse(JSON.stringify([
+          "businessSnapshotsDays",
+          "expiredAuthDays",
+          secret,
+        ])),
+          replayBacklog: JSON.parse(JSON.stringify({ count: 3, oldest: "2026-01-01T00:00:00.000Z", extra: secret })),
+          attachmentGcBacklog: JSON.parse(JSON.stringify({
+            overdueDeleting: 1,
+            overdueExpiredDeleted: 2,
+            overdueExpiredUploading: 3,
+            oldestOverdueAt: "2026-01-01T00:00:00.000Z",
+            extra: secret,
+          })),
+          lastAttachmentGc: JSON.parse(JSON.stringify({
+            nowIso: "2026-01-01T00:00:00.000Z",
+            expiredUploadingClaimed: 1,
+            expiredDeletedClaimed: 2,
+            deletingPurged: 3,
+            unregisteredSwept: 0,
+            abandonedTempFilesRemoved: 0,
+            extra: secret,
+          })),
           progress: {
             lastSuccess: "2026-01-01T00:00:00.000Z", lastPreview: "2026-01-01T00:00:00.000Z",
             counts: JSON.parse(JSON.stringify({ projects: 2, tasks: secret, [secret]: 1 })),
@@ -422,13 +477,63 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
       lastError: { phase: "email", code: "worker_error" },
       ok: true,
       workerId: "wrk_test_metrics",
+      retention: {
+        enabled: true,
+        stalled: false,
+        lastRunAt: "2026-01-01T00:00:00.000Z",
+      },
     });
 
     const metricsRes = await fetch(`${handle.url}/metrics`);
     expect(metricsRes.status).toBe(200);
     const metrics = await metricsRes.json();
     expect(JSON.stringify(metrics)).not.toContain(secret);
-    expect(metrics).toMatchObject({ retention: { progress: { counts: { projects: 2 } } } });
+    expect(metrics).toMatchObject({
+      retention: {
+        enabled: true,
+        stalled: false,
+        cleanupOverdue: false,
+        lastResult: {
+          nowIso: "2026-01-01T00:00:00.000Z",
+          outboxDeliveredPurged: 4,
+          automationDeliveriesPurged: 1,
+          automationReceipts: {
+            deletedReceipts: 2,
+            deletedChecks: 3,
+            deletedDeliveries: 5,
+          },
+          realtimeEventsPurged: 6,
+          emailNotificationsPurged: 7,
+          scheduledJobRunsPurged: 8,
+          aiExecutionLogsPurged: 0,
+          aiProposalsPurged: 9,
+          csvExportJobsPurged: 10,
+        },
+        policy: { archiveYears: 5, trashDays: 30 },
+        effectiveWindows: {
+          outboxDeliveredMs: 2592000000,
+          aiExecutionLogsMs: 3888000000,
+        },
+        reservedPolicyFields: ["businessSnapshotsDays", "expiredAuthDays"],
+        replayBacklog: { count: 3, oldest: "2026-01-01T00:00:00.000Z" },
+        attachmentGcBacklog: {
+          overdueDeleting: 1,
+          overdueExpiredDeleted: 2,
+          overdueExpiredUploading: 3,
+          oldestOverdueAt: "2026-01-01T00:00:00.000Z",
+        },
+        lastAttachmentGc: {
+          nowIso: "2026-01-01T00:00:00.000Z",
+          expiredUploadingClaimed: 1,
+          expiredDeletedClaimed: 2,
+          deletingPurged: 3,
+          unregisteredSwept: 0,
+          abandonedTempFilesRemoved: 0,
+        },
+        progress: { counts: { projects: 2 } },
+      },
+    });
+    expect(metrics.retention.policy).not.toHaveProperty("auditYears");
     expect(metrics).toMatchObject({
       lastError: { phase: "email", code: "worker_error" },
       telemetry: { exportErrors: 2, lastExportError: "export_failed" },

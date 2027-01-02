@@ -27,16 +27,29 @@ export interface AttachmentLimitsEnvConfig {
   deletedRetentionMs?: number;
 }
 
+const MAX_ATTACHMENT_RETENTION_SECONDS = 36_500 * 86_400; // 100 years (36,500 days)
+
 function parsePositiveInt(
   raw: string | undefined,
   label: string,
+  maxValue?: number,
 ): number | undefined {
-  if (raw === undefined || raw.trim() === "") {
+  if (raw === undefined) {
     return undefined;
   }
-  const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new RangeError(`${label} must be a positive integer`);
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return undefined;
+  }
+  const value = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+  if (
+    !Number.isSafeInteger(value) ||
+    value <= 0 ||
+    (maxValue !== undefined && value > maxValue)
+  ) {
+    const bound =
+      maxValue !== undefined ? `1..${maxValue}` : "a positive integer";
+    throw new RangeError(`${label} must be ${bound}`);
   }
   return value;
 }
@@ -120,10 +133,12 @@ export function resolveAttachmentLimitsFromEnv(
   const graceSeconds = parsePositiveInt(
     env.PROOD_ATTACHMENT_UPLOAD_GRACE_SECONDS,
     "PROOD_ATTACHMENT_UPLOAD_GRACE_SECONDS",
+    MAX_ATTACHMENT_RETENTION_SECONDS,
   );
   const retentionSeconds = parsePositiveInt(
     env.PROOD_ATTACHMENT_DELETED_RETENTION_SECONDS,
     "PROOD_ATTACHMENT_DELETED_RETENTION_SECONDS",
+    MAX_ATTACHMENT_RETENTION_SECONDS,
   );
   return {
     ...(maxBytes !== undefined ? { maxBytes } : {}),
