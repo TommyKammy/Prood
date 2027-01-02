@@ -1699,11 +1699,15 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
     );
 
     // Realtime events: 3d ago purged under realtimeEventsDays=2, 1d ago kept.
+    // Match the existing retention test pattern: set a historical txid so
+    // parallel PostgreSQL contract transactions cannot pin xmin above the aged row.
+    const oldRealtimeEventId = ids.next("evt");
+    const newRealtimeEventId = ids.next("evt");
     await db.kysely.insertInto("realtime_events").values([
       {
         workspace_id: workspaceId,
         project_id: keptProj,
-        event_id: ids.next("evt"),
+        event_id: oldRealtimeEventId,
         event_type: "task.updated",
         target_type: "task",
         target_id: null,
@@ -1714,7 +1718,7 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
       {
         workspace_id: workspaceId,
         project_id: keptProj,
-        event_id: ids.next("evt"),
+        event_id: newRealtimeEventId,
         event_type: "task.updated",
         target_type: "task",
         target_id: null,
@@ -1723,6 +1727,11 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
         created_at: daysAgo(1),
       },
     ]).execute();
+    await db.kysely
+      .updateTable("realtime_events")
+      .set({ txid: "1" } as never)
+      .where("event_id", "in", [oldRealtimeEventId, newRealtimeEventId])
+      .execute();
 
     const preview = await db.uow.run((r) => r.retention!.preview(cutoffs));
     expect(preview).toMatchObject({
