@@ -14,7 +14,7 @@
 node scripts/run-rejection-evidence.mjs
 ```
 
-毎回新しい一時ディレクトリにSQLiteとPostgreSQLの読取・更新記録を収集する。試験失敗、記録欠落、照合不一致は終了値を非ゼロにする。CIの明示的な bash は pipefail を有効にしており、tee を経由しても失敗を伝える。生の試験記録は終了時に削除し、成功時は集計を control-coverage の rejection-summary.json に残す。
+毎回新しい一時ディレクトリにSQLiteとPostgreSQLの読取・更新記録を収集する。試験失敗、記録欠落、照合不一致は終了値を非ゼロにする。CIの明示的な bash は pipefail を有効にしており、tee を経由しても失敗を伝える。生の試験記録は終了時に削除し、成功時は集計を独立ジョブの成果物 control-evidence の rejection-summary.json に残す。
 
 既存の記録を再照合する場合は `node scripts/check-rejection-evidence.mjs <記録先> --success` を使う。第5N-3の記録では拒否150条件が一致しても、開発設定の指定試験に成功呼出しがないため終了値1となった。
 
