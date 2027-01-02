@@ -69,13 +69,13 @@
     "@prood/worker": "workspace:*",
     "@timelinekit/core": "file:./packages/vendor/timelinekit-core-0.5.1.tgz",
     "@types/node": "26.6.12",
-    "@vitest/coverage-v8": "3.2.7",
+    "@vitest/coverage-v8": "4.1.12",
     "ajv": "8.20.0",
     "esbuild": "^0.25.0",
     "happy-dom": "^21.0.4",
     "spdx-expression-parse": "5.0.0",
     "typescript": "^5.8.2",
-    "vitest": "^3.2.0"
+    "vitest": "4.1.12"
   },
   "pnpm": {
     "overrides": {

@@ -38,7 +38,7 @@
 
 ```sh
 pnpm exec vitest run --project unit tests/unit/phase20-project-tabs.test.ts tests/unit/web-shell.test.ts
-pnpm exec vitest run --project db-contracts --maxWorkers=2 --minWorkers=1 tests/contracts/stage3-21-preferences-view-tabs.test.ts tests/contracts/db-transactions.test.ts
+pnpm exec vitest run --project db-contracts --maxWorkers=2 tests/contracts/stage3-21-preferences-view-tabs.test.ts tests/contracts/db-transactions.test.ts
 pnpm exec playwright test tests/e2e/phase20.spec.ts tests/e2e/stage3-21-workbench-polish-wcag.spec.ts
 ```
 

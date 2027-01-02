@@ -96,7 +96,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const traces = {};
   for (const db of databases) {
     execFileSync("pnpm", ["exec", "vitest", "run", "--config", "scripts/mutation-trace.config.mjs",
-      "--maxWorkers=4", "--minWorkers=1"], {
+      "--maxWorkers=4"], {
       stdio: "inherit", env: { ...process.env, PROOD_TRACE_DIR: dir, PROOD_TEST_DB: db },
     });
     traces[db] = readdirSync(dir).filter(file => file.startsWith(db + "-") && file.endsWith(".jsonl"))

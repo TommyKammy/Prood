@@ -32,7 +32,7 @@ export PROOD_TRACE_DIR="$(mktemp -d "$PWD/coverage/199-5n3-XXXXXX")"
 export PROOD_TRACE_READS=1
 for db in sqlite postgres; do
   PROOD_TEST_DB="$db" pnpm exec vitest run --config scripts/mutation-trace.config.mjs \
-    --maxWorkers=3 --minWorkers=1 --reporter=json --outputFile="$PROOD_TRACE_DIR/$db.json"
+    --maxWorkers=3 --reporter=json --outputFile="$PROOD_TRACE_DIR/$db.json"
 done
 node scripts/check-rejection-evidence.mjs "$PROOD_TRACE_DIR" --json
 ```

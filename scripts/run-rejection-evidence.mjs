@@ -20,7 +20,7 @@ const dir = mkdtempSync(resolve("coverage", "rejection-"));
 try {
   for (const db of ["sqlite", "postgres"]) {
     execFileSync(process.execPath, [vitest, "run", "--config", "scripts/mutation-trace.config.mjs",
-      "--testTimeout=45000", "--minWorkers=1", "--maxWorkers=3", "--reporter=json",
+      "--testTimeout=45000", "--maxWorkers=3", "--reporter=json",
       "--outputFile=" + join(dir, db + ".json"), ...files], {
       stdio: ["ignore", 2, 2],
       env: { ...process.env, PROOD_TEST_DB: db, PROOD_TRACE_DIR: dir, PROOD_TRACE_READS: "1" },

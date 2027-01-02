@@ -322,7 +322,7 @@ jobs:
           DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test
       - name: Run PostgreSQL contracts (shard ${{ matrix.shard }}/3)
         if: ${{ !cancelled() && (matrix.shard != 1 || steps.sla.outcome == 'success') }}
-        run: pnpm exec vitest run --project db-contracts --shard=${{ matrix.shard }}/3 --maxWorkers=3 --minWorkers=1
+        run: pnpm exec vitest run --project db-contracts --shard=${{ matrix.shard }}/3 --maxWorkers=3
         env:
           PROOD_TEST_DB: postgres
           DATABASE_URL: postgres://prood:prood@127.0.0.1:5432/prood_test

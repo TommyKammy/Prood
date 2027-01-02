@@ -141,7 +141,7 @@ export default { ...config, testDir: "$ROOT/tests/e2e", use: { ...config.use, ch
 CONFIG
 
 verify_timelinekit() {
-  pnpm exec vitest run --project db-contracts --maxWorkers=2 --minWorkers=1
+  pnpm exec vitest run --project db-contracts --maxWorkers=2
   pnpm exec vitest run --project db-sla
   PROOD_TIMELINE_OTHER_WEB="$PREVIOUS/apps/web/dist" PROOD_TIMELINE_CHROME=1 \
     pnpm exec playwright test --config="$TMP/chrome.config.ts" --reporter=list \

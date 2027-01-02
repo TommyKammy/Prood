@@ -858,6 +858,8 @@ export class ShellWorkspaceRuntime {
   }
 
   detach(): void {
+    // Invalidate pending snapshots before tearing down SSE and personal sync.
+    this.guard.invalidateSession();
     this.guard.bumpOp("applySession");
     this.statusEditor?.close();
     this.completionFeedback.reset();

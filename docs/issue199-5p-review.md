@@ -17,7 +17,7 @@ SQLite 118件成功、PostgreSQL 18 119件成功。SQLiteではPostgreSQL専用�
 # DBごとに PROOD_TEST_DB と PROOD_TRACE_DIR を設定し、PostgreSQL は専用の DATABASE_URL を使用する。
 PROOD_TRACE_READS=1 pnpm exec vitest run --config scripts/mutation-trace.config.mjs \
   --reporter=default --reporter=json --outputFile.json="$PROOD_TRACE_DIR/$PROOD_TEST_DB.json" \
-  --minWorkers=1 --maxWorkers=3 --testTimeout=45000 \
+  --maxWorkers=3 --testTimeout=45000 \
   tests/contracts/{stage5a-34-project-lifecycle,stage4-24-schedules,phase37-b-ai-workers,phase37-h-worker-replay,stage5b-37-accesskit,stage5c-45-audit-backpressure,stage2-hardening,stage4-26-ai-gateway,r2-p2-rule-publication-api,dev-settings-issue-keys}.test.ts
 # 両DBの成功レポートとトレースを同じディレクトリにまとめて照合する。
 node scripts/control-read-roles.mjs "$TRACE_DIR" > /tmp/issue199-5p.md &&

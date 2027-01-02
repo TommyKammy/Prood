@@ -36,7 +36,12 @@ import {
   viewsJaMessages,
 } from "@prood/web";
 
+const mountedShells = new Set<HTMLElement>();
+
 afterEach(() => {
+  // Disconnect personal sync and SSE while the test window is still installed.
+  for (const shell of mountedShells) shell.remove();
+  mountedShells.clear();
   vi.unstubAllGlobals();
 });
 
@@ -449,6 +454,7 @@ async function mountMockedShell(
   const shell = doc.createElement("prood-shell") as unknown as InstanceType<
     typeof web.ProodShellElement
   >;
+  mountedShells.add(shell);
   doc.body.appendChild(shell as unknown as Node);
   return { win, doc, shell };
 }
@@ -3580,6 +3586,17 @@ function isSearchDialogOpen(doc: Document): boolean {
 }
 
 describe("@prood/web shell header, theme, and IME shortcuts", () => {
+  it("does not restart rendering from a workspace snapshot after disconnect", async () => {
+    const { doc, shell } = await mountAuthenticatedShell();
+    await waitForCondition(() => doc.querySelector("[data-list-add]") !== null, "task list ready");
+    const runtime = shell.runtime!;
+    const snapshot = runtime["loadWorkspaceData"](shell.getActiveWorkspaceId()!, true);
+    shell.remove();
+    const render = vi.spyOn(runtime, "render");
+    await snapshot;
+    expect(render).not.toHaveBeenCalled();
+  });
+
   it("cancels a pending search open when the workspace role changes", async () => {
     const { doc, shell } = await mountAuthenticatedShell();
     await waitForCondition(() => doc.querySelector("[data-list-add]") !== null, "task list ready");

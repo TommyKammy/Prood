@@ -30,6 +30,6 @@ for db in sqlite postgres; do
   PROOD_TEST_DB="$db" pnpm exec vitest run --project db-contracts \
     i1a-u01 i1b-change-set stage5b-37 stage5b-38 stage5b-39 stage45-29b stage5a-34 \
     mcp-read-idempotent-create work-items-outbox c1-p1b h2-p1-approval stage3-20-collaboration \
-    --maxWorkers=2 --minWorkers=1 || exit 1
+    --maxWorkers=2 || exit 1
 done
 ```
