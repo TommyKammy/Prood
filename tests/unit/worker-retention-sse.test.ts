@@ -916,6 +916,27 @@ describe("createRetentionPurgeUseCase (unit)", () => {
       aiExecutionLogsPurged: 0,
       aiProposalsPurged: 0,
       csvExportJobsPurged: 0,
+      businessSnapshotsPurged: 0,
+      workflowDeliveriesPurged: 0,
+      taskRecurrenceRunsPurged: 0,
+      githubWebhookDeliveriesPurged: 0,
+      expiredAuth: {
+        authSessionsPurged: 0,
+        authVerificationsPurged: 0,
+        oauthAccessTokensPurged: 0,
+        oauthRefreshTokensPurged: 0,
+        oauthClientAssertionsPurged: 0,
+        passwordResetTokensPurged: 0,
+        bootstrapTokensPurged: 0,
+        workspaceInvitationsPurged: 0,
+        businessAppTokensPurged: 0,
+        workerTokensPurged: 0,
+      },
+      timelineCursorsPurged: 0,
+      inboxItemsPurged: 0,
+      userRecentItemsPurged: 0,
+      retentionAuditArchivePurged: 0,
+      workerAuditPurged: 0,
     });
   });
 
@@ -1441,9 +1462,6 @@ describe("Stage 2 hardening: worker outbox retry defaults and env parsing", () =
     expect(metrics.retention.effectiveWindows?.aiExecutionLogsMs).toBe(
       32 * 86_400_000,
     );
-    expect(metrics.retention.reservedPolicyFields).toEqual([
-      "businessSnapshotsDays",
-      "expiredAuthDays",
-    ]);
+    expect(metrics.retention.reservedPolicyFields).toEqual([]);
   });
 });

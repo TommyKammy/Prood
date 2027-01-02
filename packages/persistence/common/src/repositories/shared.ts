@@ -24,6 +24,7 @@ export interface KyselySchemaCapabilities {
   hasBusinessEvents?: boolean;
   hasDedicatedReplay?: boolean;
   hasReplayCutover?: boolean;
+  hasRetentionGrace?: boolean;
   hasTaskActivity?: boolean;
   hasTaskTimelineIndex?: boolean;
 }
@@ -57,6 +58,61 @@ export function buildSqliteFtsMatch(
 ): string {
   const phrase = `"${normalizedQuery.replaceAll('"', '""')}"`;
   return titleOnly ? `search_title_norm : ${phrase}` : phrase;
+}
+
+/**
+ * Safely extracts a PostgreSQL-bindable `operationId` from JSON payload text,
+ * rejecting malformed JSON, empty IDs, and embedded NUL characters.
+ */
+export function extractSafeOperationId(
+  rawJson: string,
+  options?: { allowNestedDecision?: boolean },
+): string | null {
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const rec = parsed as Record<string, unknown>;
+    const top = typeof rec.operationId === "string" ? rec.operationId : null;
+    if (top && top.length > 0 && !top.includes("\0")) {
+      return top;
+    }
+    if (
+      options?.allowNestedDecision &&
+      rec.decision &&
+      typeof rec.decision === "object" &&
+      !Array.isArray(rec.decision)
+    ) {
+      const nested = (rec.decision as Record<string, unknown>).operationId;
+      if (typeof nested === "string" && nested.length > 0 && !nested.includes("\0")) {
+        return nested;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Safely extracts a PostgreSQL-bindable `requestId` from JSON payload text,
+ * rejecting malformed JSON, empty IDs, and embedded NUL characters.
+ */
+export function extractSafeRequestId(rawJson: string): string | null {
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const reqId = (parsed as Record<string, unknown>).requestId;
+    if (typeof reqId === "string" && reqId.length > 0 && !reqId.includes("\0")) {
+      return reqId;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**

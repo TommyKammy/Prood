@@ -1,4 +1,6 @@
 import { createServer, type Server } from "node:http";
+import { RESERVED_RETENTION_POLICY_FIELDS } from "@prood/application";
+import type { AuditBackpressureReason } from "@prood/contracts";
 import type { ProodWorker, ProodWorkerMetrics } from "./worker.js";
 
 export interface WorkerMetricsServerConfig {
@@ -45,7 +47,7 @@ function publicError(error: ProodWorkerMetrics["lastError"]) {
 const previewFields = new Set([
   "projects", "tasks", "notes", "portfolios", "trashTasks", "trashNotes",
   "inbox", "recent", "cursors", "responses", "disabledUsers",
-  "unknownDay", "unknownWeek", "overdueTransient",
+  "unknownDay", "unknownWeek", "overdueTransient", "stuckAiExecutions",
 ]);
 
 const policyFields = new Set([
@@ -76,12 +78,16 @@ const effectiveWindowFields = new Set([
   "scheduledJobRunsMs",
   "aiExecutionLogsMs",
   "aiProposalsMs",
+  "businessSnapshotsMs",
+  "expiredAuthMs",
+  "workflowDeliveriesMs",
+  "taskRecurrenceRunsMs",
+  "githubWebhookDeliveriesMs",
 ]);
 
-const allowedReservedPolicyFields = new Set([
-  "businessSnapshotsDays",
-  "expiredAuthDays",
-]);
+const allowedReservedPolicyFields = new Set<string>(
+  RESERVED_RETENTION_POLICY_FIELDS,
+);
 
 function nonNegativeInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
@@ -194,12 +200,55 @@ function sanitizeLastResult(
           deletedChecks: 0,
           deletedDeliveries: 0,
         };
+  const expiredAuth =
+    result.expiredAuth && typeof result.expiredAuth === "object"
+      ? {
+          authSessionsPurged:
+            nonNegativeInt(result.expiredAuth.authSessionsPurged) ?? 0,
+          authVerificationsPurged:
+            nonNegativeInt(result.expiredAuth.authVerificationsPurged) ?? 0,
+          oauthAccessTokensPurged:
+            nonNegativeInt(result.expiredAuth.oauthAccessTokensPurged) ?? 0,
+          oauthRefreshTokensPurged:
+            nonNegativeInt(result.expiredAuth.oauthRefreshTokensPurged) ?? 0,
+          oauthClientAssertionsPurged:
+            nonNegativeInt(result.expiredAuth.oauthClientAssertionsPurged) ?? 0,
+          passwordResetTokensPurged:
+            nonNegativeInt(result.expiredAuth.passwordResetTokensPurged) ?? 0,
+          bootstrapTokensPurged:
+            nonNegativeInt(result.expiredAuth.bootstrapTokensPurged) ?? 0,
+          workspaceInvitationsPurged:
+            nonNegativeInt(result.expiredAuth.workspaceInvitationsPurged) ?? 0,
+          businessAppTokensPurged:
+            nonNegativeInt(result.expiredAuth.businessAppTokensPurged) ?? 0,
+          workerTokensPurged:
+            nonNegativeInt(result.expiredAuth.workerTokensPurged) ?? 0,
+        }
+      : {
+          authSessionsPurged: 0,
+          authVerificationsPurged: 0,
+          oauthAccessTokensPurged: 0,
+          oauthRefreshTokensPurged: 0,
+          oauthClientAssertionsPurged: 0,
+          passwordResetTokensPurged: 0,
+          bootstrapTokensPurged: 0,
+          workspaceInvitationsPurged: 0,
+          businessAppTokensPurged: 0,
+          workerTokensPurged: 0,
+        };
   return {
     nowIso: sanitizeTimestamp(result.nowIso) ?? "",
     outboxDeliveredPurged: nonNegativeInt(result.outboxDeliveredPurged) ?? 0,
+    businessSnapshotsPurged: nonNegativeInt(result.businessSnapshotsPurged) ?? 0,
     automationDeliveriesPurged:
       nonNegativeInt(result.automationDeliveriesPurged) ?? 0,
     automationReceipts: receipts,
+    workflowDeliveriesPurged:
+      nonNegativeInt(result.workflowDeliveriesPurged) ?? 0,
+    taskRecurrenceRunsPurged:
+      nonNegativeInt(result.taskRecurrenceRunsPurged) ?? 0,
+    githubWebhookDeliveriesPurged:
+      nonNegativeInt(result.githubWebhookDeliveriesPurged) ?? 0,
     realtimeEventsPurged: nonNegativeInt(result.realtimeEventsPurged) ?? 0,
     emailNotificationsPurged:
       nonNegativeInt(result.emailNotificationsPurged) ?? 0,
@@ -207,6 +256,142 @@ function sanitizeLastResult(
     aiExecutionLogsPurged: nonNegativeInt(result.aiExecutionLogsPurged) ?? 0,
     aiProposalsPurged: nonNegativeInt(result.aiProposalsPurged) ?? 0,
     csvExportJobsPurged: nonNegativeInt(result.csvExportJobsPurged) ?? 0,
+    expiredAuth,
+    timelineCursorsPurged: nonNegativeInt(result.timelineCursorsPurged) ?? 0,
+    inboxItemsPurged: nonNegativeInt(result.inboxItemsPurged) ?? 0,
+    userRecentItemsPurged: nonNegativeInt(result.userRecentItemsPurged) ?? 0,
+    retentionAuditArchivePurged:
+      nonNegativeInt(result.retentionAuditArchivePurged) ?? 0,
+    workerAuditPurged: nonNegativeInt(result.workerAuditPurged) ?? 0,
+  };
+}
+
+const allowedBackpressureModes = new Set(["off", "enforce"]);
+const allowedBackpressureReasons = new Set([
+  "max_pending_exceeded",
+  "max_age_exceeded",
+  "max_failed_exceeded",
+  "probe_failed",
+]);
+
+function sanitizeOutboxStats(outbox: ProodWorkerMetrics["outbox"]) {
+  if (outbox === null || outbox === undefined) {
+    return null;
+  }
+  const base = {
+    pending: nonNegativeInt(outbox.pending) ?? 0,
+    leased: nonNegativeInt(outbox.leased) ?? 0,
+    expiredLeases: nonNegativeInt(outbox.expiredLeases) ?? 0,
+    failed: nonNegativeInt(outbox.failed) ?? 0,
+    delivered: nonNegativeInt(outbox.delivered) ?? 0,
+    oldestUndeliveredOccurredAt: sanitizeTimestamp(
+      outbox.oldestUndeliveredOccurredAt,
+    ),
+    oldestUndeliveredAgeSeconds:
+      outbox.oldestUndeliveredAgeSeconds === null ||
+      outbox.oldestUndeliveredAgeSeconds === undefined
+        ? null
+        : (nonNegativeInt(outbox.oldestUndeliveredAgeSeconds) ?? null),
+  };
+  return {
+    ...base,
+    ...(outbox.undelivered !== undefined
+      ? { undelivered: nonNegativeInt(outbox.undelivered) ?? 0 }
+      : {}),
+    ...(outbox.backpressureActive !== undefined
+      ? { backpressureActive: Boolean(outbox.backpressureActive) }
+      : {}),
+    ...(outbox.backpressureMode !== undefined &&
+    typeof outbox.backpressureMode === "string" &&
+    allowedBackpressureModes.has(outbox.backpressureMode)
+      ? { backpressureMode: outbox.backpressureMode }
+      : {}),
+    ...(Array.isArray(outbox.backpressureReasons)
+      ? {
+          backpressureReasons: outbox.backpressureReasons.filter(
+            (r): r is AuditBackpressureReason =>
+              typeof r === "string" && allowedBackpressureReasons.has(r),
+          ),
+        }
+      : {}),
+  };
+}
+
+function sanitizeAutomationStats(automation: ProodWorkerMetrics["automation"]) {
+  if (automation === null || automation === undefined) {
+    return null;
+  }
+  return {
+    oldestDueAgeSeconds:
+      automation.oldestDueAgeSeconds === null ||
+      automation.oldestDueAgeSeconds === undefined
+        ? null
+        : (nonNegativeInt(automation.oldestDueAgeSeconds) ?? null),
+    pending: nonNegativeInt(automation.pending) ?? 0,
+    leased: nonNegativeInt(automation.leased) ?? 0,
+    expiredLeases: nonNegativeInt(automation.expiredLeases) ?? 0,
+    confirmed: nonNegativeInt(automation.confirmed) ?? 0,
+    ...(automation.failed !== undefined
+      ? { failed: nonNegativeInt(automation.failed) ?? 0 }
+      : {}),
+    ...(automation.unknown !== undefined
+      ? { unknown: nonNegativeInt(automation.unknown) ?? 0 }
+      : {}),
+  };
+}
+
+function sanitizeScheduleStats(schedules: ProodWorkerMetrics["schedules"]) {
+  if (schedules === null || schedules === undefined) {
+    return null;
+  }
+  return {
+    oldestDueAgeSeconds:
+      schedules.oldestDueAgeSeconds === null ||
+      schedules.oldestDueAgeSeconds === undefined
+        ? null
+        : (nonNegativeInt(schedules.oldestDueAgeSeconds) ?? null),
+    total: nonNegativeInt(schedules.total) ?? 0,
+    enabled: nonNegativeInt(schedules.enabled) ?? 0,
+    due: nonNegativeInt(schedules.due) ?? 0,
+    leased: nonNegativeInt(schedules.leased) ?? 0,
+  };
+}
+
+function sanitizeEmailStats(email: ProodWorkerMetrics["email"]) {
+  if (email === null || email === undefined) {
+    return null;
+  }
+  return {
+    pending: nonNegativeInt(email.pending) ?? 0,
+    oldestDueAgeSeconds:
+      email.oldestDueAgeSeconds === null ||
+      email.oldestDueAgeSeconds === undefined
+        ? null
+        : (nonNegativeInt(email.oldestDueAgeSeconds) ?? null),
+    digestPending: nonNegativeInt(email.digestPending) ?? 0,
+    leased: nonNegativeInt(email.leased) ?? 0,
+    sent: nonNegativeInt(email.sent) ?? 0,
+    suppressed: nonNegativeInt(email.suppressed) ?? 0,
+    failed: nonNegativeInt(email.failed) ?? 0,
+    bounced: nonNegativeInt(email.bounced) ?? 0,
+  };
+}
+
+function sanitizeAiStats(ai: ProodWorkerMetrics["ai"]) {
+  if (ai === null || ai === undefined) {
+    return null;
+  }
+  return {
+    inFlight: nonNegativeInt(ai.inFlight) ?? 0,
+    expiredInFlight: nonNegativeInt(ai.expiredInFlight) ?? 0,
+    oldestExpiredInFlightAt: sanitizeTimestamp(ai.oldestExpiredInFlightAt),
+    succeeded: nonNegativeInt(ai.succeeded) ?? 0,
+    failed: nonNegativeInt(ai.failed) ?? 0,
+    denied: nonNegativeInt(ai.denied) ?? 0,
+    budgetExceeded: nonNegativeInt(ai.budgetExceeded) ?? 0,
+    timeout: nonNegativeInt(ai.timeout) ?? 0,
+    totalTokens: nonNegativeInt(ai.totalTokens) ?? 0,
+    estimatedCostMicros: nonNegativeInt(ai.estimatedCostMicros) ?? 0,
   };
 }
 
@@ -234,7 +419,7 @@ function sanitizeReservedPolicyFields(
     return undefined;
   }
   return fields.filter(
-    (item): item is "businessSnapshotsDays" | "expiredAuthDays" =>
+    (item): item is (typeof RESERVED_RETENTION_POLICY_FIELDS)[number] =>
       typeof item === "string" && allowedReservedPolicyFields.has(item),
   );
 }
@@ -277,6 +462,9 @@ function publicRetention(retention: ProodWorkerMetrics["retention"]) {
             progress: {
               lastSuccess: sanitizeTimestamp(progress.lastSuccess) ?? "",
               lastPreview: sanitizeTimestamp(progress.lastPreview) ?? "",
+              transientIntroducedAt: sanitizeTimestamp(
+                progress.transientIntroducedAt,
+              ),
               counts: Object.fromEntries(
                 Object.entries(progress.counts ?? {}).filter(
                   ([key, value]) =>
@@ -296,11 +484,11 @@ function publicMetrics(metrics: ProodWorkerMetrics) {
     workerId: metrics.workerId,
     running: metrics.running,
     poll: metrics.poll,
-    outbox: metrics.outbox,
-    automation: metrics.automation,
-    schedules: metrics.schedules,
-    email: metrics.email,
-    ai: metrics.ai,
+    outbox: sanitizeOutboxStats(metrics.outbox),
+    automation: sanitizeAutomationStats(metrics.automation),
+    schedules: sanitizeScheduleStats(metrics.schedules),
+    email: sanitizeEmailStats(metrics.email),
+    ai: sanitizeAiStats(metrics.ai),
     counters: metrics.counters,
     retention: publicRetention(metrics.retention),
     recoveryExport: metrics.recoveryExport,

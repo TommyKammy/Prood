@@ -5,6 +5,7 @@ import {
   RESERVED_RETENTION_POLICY_FIELDS,
   createAttachmentGcUseCase,
   createRetentionPurgeUseCase,
+  emptyExpiredAuthPurgeResult,
   retentionCutoffs,
   retentionPolicyToWindows,
   validateRetentionPolicy,
@@ -151,7 +152,10 @@ export interface ProodWorkerOptions {
   retentionWindows?: RetentionWindows;
   recoverWorkerJobs?: () => Promise<void>;
   retentionEnabled?: boolean;
-  /** No environment or production entry point enables this before F3 acceptance. */
+  /**
+   * Optional override for the durable `retention_progress.transient_introduced_at`
+   * grace start timestamp used by `inbox_items` and `user_recent_items` collection.
+   */
   transientRetention?: { introducedAt: string };
   dueSoonEnabled?: boolean;
   dueSoonIntervalMs?: number;
@@ -334,18 +338,28 @@ function emptyRetentionResult(nowIso: string): RetentionPurgeResult {
   return {
     nowIso,
     outboxDeliveredPurged: 0,
+    businessSnapshotsPurged: 0,
     automationDeliveriesPurged: 0,
     automationReceipts: {
       deletedReceipts: 0,
       deletedChecks: 0,
       deletedDeliveries: 0,
     },
+    workflowDeliveriesPurged: 0,
+    taskRecurrenceRunsPurged: 0,
+    githubWebhookDeliveriesPurged: 0,
     realtimeEventsPurged: 0,
     emailNotificationsPurged: 0,
     scheduledJobRunsPurged: 0,
     aiExecutionLogsPurged: 0,
     aiProposalsPurged: 0,
     csvExportJobsPurged: 0,
+    expiredAuth: emptyExpiredAuthPurgeResult(),
+    timelineCursorsPurged: 0,
+    inboxItemsPurged: 0,
+    userRecentItemsPurged: 0,
+    retentionAuditArchivePurged: 0,
+    workerAuditPurged: 0,
   };
 }
 
@@ -427,6 +441,14 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     ...retentionPolicyToWindows(retentionPolicy),
     ...(options.retentionWindows ?? {}),
   });
+  if (
+    options.transientRetention !== undefined &&
+    !Number.isFinite(Date.parse(options.transientRetention.introducedAt))
+  ) {
+    throw new RangeError(
+      `Invalid transientRetention.introducedAt timestamp: ${options.transientRetention.introducedAt}`,
+    );
+  }
 
   const retentionPurge = createRetentionPurgeUseCase({
     uow: options.uow,
@@ -971,15 +993,56 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
     }
     const result = await retentionPurge.purge({ nowIso });
     const attachmentGcResult = attachmentGc ? await runAttachmentGcOnce() : null;
-    await options.uow.run(async repos => {
+    const cutoffs = retentionCutoffs(new Date(nowIso), retentionPolicy);
+    let timelineCursorsPurged = 0;
+    let inboxItemsPurged = 0;
+    let userRecentItemsPurged = 0;
+    let retentionAuditArchivePurged = 0;
+    let workerAuditPurged = 0;
+    await options.uow.run(async (repos) => {
       if (!repos.retention) return;
       await repos.retention.collectReplayReceipts();
-      const cutoffs = retentionCutoffs(new Date(nowIso), retentionPolicy);
-      if (options.transientRetention) {
-        await repos.retention.collectTransient(cutoffs, options.transientRetention.introducedAt);
+    });
+    await options.uow.run(async (repos) => {
+      if (!repos.retention?.collectExpiredCursors) return;
+      timelineCursorsPurged = await repos.retention.collectExpiredCursors(cutoffs);
+    });
+    await options.uow.run(async (repos) => {
+      if (!repos.retention) return;
+      const existingProgress = await repos.retention.progress();
+      const effectiveIntroducedAt =
+        options.transientRetention?.introducedAt ??
+        existingProgress?.transientIntroducedAt ??
+        (existingProgress && existingProgress.lastSuccess > nowIso
+          ? existingProgress.lastSuccess
+          : nowIso);
+      const transientResult = await repos.retention.collectTransient(
+        cutoffs,
+        effectiveIntroducedAt,
+      );
+      if (transientResult) {
+        inboxItemsPurged = transientResult.inboxItemsPurged;
+        userRecentItemsPurged = transientResult.userRecentItemsPurged;
       }
+    });
+    await options.uow.run(async (repos) => {
+      if (!repos.retention?.collectAuditArchive) return;
+      const auditResult = await repos.retention.collectAuditArchive(cutoffs);
+      retentionAuditArchivePurged = auditResult.retentionAuditArchivePurged;
+      workerAuditPurged = auditResult.workerAuditPurged;
+    });
+    await options.uow.run(async (repos) => {
+      if (!repos.retention) return;
       await repos.retention.checkpoint(cutoffs);
     });
+    const mergedResult: RetentionPurgeResult = {
+      ...result,
+      timelineCursorsPurged,
+      inboxItemsPurged,
+      userRecentItemsPurged,
+      retentionAuditArchivePurged,
+      workerAuditPurged,
+    };
     const runMs = Date.parse(nowIso);
     if (Number.isFinite(runMs)) {
       lastRetentionSuccessMs =
@@ -997,9 +1060,9 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
       ...retentionState,
       runCount: counters.retentionRuns,
       lastRunAt: nowIso,
-      lastResult: result,
+      lastResult: mergedResult,
     };
-    return result;
+    return mergedResult;
   }
 
   async function runRetentionOnce(): Promise<RetentionPurgeResult> {
@@ -1159,14 +1222,27 @@ export function createProodWorker(options: ProodWorkerOptions): ProodWorker {
         ...(queues.attachmentGcBacklog === undefined
           ? {}
           : { attachmentGcBacklog: queues.attachmentGcBacklog }),
-        ...(queues.progress === undefined ? {} : {
-          progress: queues.progress,
-          cleanupOverdue: !!options.transientRetention &&
-            Date.parse(options.transientRetention.introducedAt) <= Date.parse(nowIso) - 31 * 86_400_000 &&
-            (queues.progress?.counts.overdueTransient ?? 0) > 0,
-          stalled: !queues.progress || !(Date.parse(queues.progress.lastSuccess) <= Date.parse(nowIso)) ||
-            Date.parse(nowIso) - Date.parse(queues.progress.lastSuccess) >= RETENTION_STALLED_MS,
-        }),
+        ...(queues.progress === undefined ? {} : (() => {
+          const effectiveIntroducedAt =
+            options.transientRetention?.introducedAt ??
+            queues.progress?.transientIntroducedAt ??
+            null;
+          const introducedMs =
+            effectiveIntroducedAt !== null
+              ? Date.parse(effectiveIntroducedAt)
+              : Number.NaN;
+          return {
+            progress: queues.progress,
+            cleanupOverdue:
+              Number.isFinite(introducedMs) &&
+              introducedMs <= nowMs - 31 * RETENTION_DAY_MS &&
+              (queues.progress?.counts.overdueTransient ?? 0) > 0,
+            stalled:
+              !queues.progress ||
+              !(Date.parse(queues.progress.lastSuccess) <= nowMs) ||
+              nowMs - Date.parse(queues.progress.lastSuccess) >= RETENTION_STALLED_MS,
+          };
+        })()),
       },
       telemetry: options.telemetry?.getHealthSnapshot?.() ?? null,
       lastError,

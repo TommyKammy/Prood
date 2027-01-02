@@ -12,10 +12,7 @@ export const MAX_RETENTION_DAYS = 36_500;
 
 export type RetentionEnv = Record<string, string | undefined>;
 
-export const RESERVED_RETENTION_POLICY_FIELDS = Object.freeze([
-  "businessSnapshotsDays",
-  "expiredAuthDays",
-] as const);
+export const RESERVED_RETENTION_POLICY_FIELDS = Object.freeze([] as const);
 
 export interface RetentionPolicyConfig {
   archiveYears: number;
@@ -31,9 +28,9 @@ export interface RetentionPolicyConfig {
   scheduledJobRunsDays: number;
   aiExecutionLogsDays: number;
   aiProposalsDays: number;
-  /** Reserved for Stage 3-B independent collection; currently follows outbox cascade / purge. */
+  /** Independent collection age (days) for unreferenced `business_event_data` snapshots. */
   businessSnapshotsDays: number;
-  /** Reserved for Stage 3-B independent collection; not yet collected by periodic worker purge. */
+  /** Periodic collection age (days) for expired auth tokens, sessions, and invitations. */
   expiredAuthDays: number;
   disabledUserReviewDays: number;
 }
@@ -395,19 +392,6 @@ export function getRetentionPolicyWarnings(
       `PROOD_RETENTION_AUDIT_YEARS is set to ${policy.auditYears}, below the recommended ${RECOMMENDED_AUDIT_RETENTION_YEARS} years. Record organizational approval and rationale before operating with shortened audit retention.`,
     );
   }
-  if (
-    policy.businessSnapshotsDays !==
-    DEFAULT_RETENTION_POLICY.businessSnapshotsDays
-  ) {
-    warnings.push(
-      `PROOD_RETENTION_BUSINESS_SNAPSHOTS_DAYS (${policy.businessSnapshotsDays}) is reserved and does not yet drive independent collection; business_event_data currently follows outbox deletion and explicit content purges.`,
-    );
-  }
-  if (policy.expiredAuthDays !== DEFAULT_RETENTION_POLICY.expiredAuthDays) {
-    warnings.push(
-      `PROOD_RETENTION_EXPIRED_AUTH_DAYS (${policy.expiredAuthDays}) is reserved and does not yet drive periodic auth token/invitation cleanup.`,
-    );
-  }
   return warnings;
 }
 
@@ -423,6 +407,11 @@ export function retentionPolicyToWindows(
     scheduledJobRunsMs: policy.scheduledJobRunsDays * DAY_MS,
     aiExecutionLogsMs: policy.aiExecutionLogsDays * DAY_MS,
     aiProposalsMs: policy.aiProposalsDays * DAY_MS,
+    businessSnapshotsMs: policy.businessSnapshotsDays * DAY_MS,
+    expiredAuthMs: policy.expiredAuthDays * DAY_MS,
+    workflowDeliveriesMs: policy.automationDays * DAY_MS,
+    taskRecurrenceRunsMs: policy.scheduledJobRunsDays * DAY_MS,
+    githubWebhookDeliveriesMs: policy.automationDays * DAY_MS,
   };
 }
 
@@ -468,6 +457,27 @@ export function validateRetentionWindows(
       minAiMs,
     ),
     aiProposalsMs: check(windows.aiProposalsMs, "aiProposalsMs", 0),
+    businessSnapshotsMs: check(
+      windows.businessSnapshotsMs,
+      "businessSnapshotsMs",
+      0,
+    ),
+    expiredAuthMs: check(windows.expiredAuthMs, "expiredAuthMs", 0),
+    workflowDeliveriesMs: check(
+      windows.workflowDeliveriesMs,
+      "workflowDeliveriesMs",
+      0,
+    ),
+    taskRecurrenceRunsMs: check(
+      windows.taskRecurrenceRunsMs,
+      "taskRecurrenceRunsMs",
+      0,
+    ),
+    githubWebhookDeliveriesMs: check(
+      windows.githubWebhookDeliveriesMs,
+      "githubWebhookDeliveriesMs",
+      0,
+    ),
   };
 }
 
@@ -521,6 +531,9 @@ export function retentionCutoffs(
     inboxUnread: ago(policy.inboxUnreadDays),
     recent: ago(policy.recentItemsDays),
     overdueRecent: ago(policy.recentItemsDays + 1),
+    businessSnapshots: ago(policy.businessSnapshotsDays),
+    expiredAuth: ago(policy.expiredAuthDays),
+    aiStuckLease: new Date(now.getTime() - 3_600_000).toISOString(),
     disabledUserReview: ago(policy.disabledUserReviewDays),
     replayResponse: ago(FIXED_REPLAY_RETENTION_DAYS),
     warn: ago(1),
@@ -541,20 +554,69 @@ export type RetentionCutoffs = ReturnType<typeof retentionCutoffs>;
 export type RetentionPreview = Record<
   "projects" | "tasks" | "notes" | "portfolios" | "trashTasks" | "trashNotes" |
   "inbox" | "recent" | "cursors" | "responses" | "disabledUsers" |
-  "unknownDay" | "unknownWeek" | "overdueTransient", number>;
+  "unknownDay" | "unknownWeek" | "overdueTransient" | "stuckAiExecutions", number>;
 
 export interface RetentionProgress {
   lastSuccess: string;
   lastPreview: string;
   counts: RetentionPreview;
+  transientIntroducedAt?: string | null;
+}
+
+export interface AuditArchivePurgeResult {
+  retentionAuditArchivePurged: number;
+  workerAuditPurged: number;
+}
+
+export interface TransientPurgeResult {
+  inboxItemsPurged: number;
+  userRecentItemsPurged: number;
+}
+
+export interface ExpiredAuthPurgeResult {
+  authSessionsPurged: number;
+  authVerificationsPurged: number;
+  oauthAccessTokensPurged: number;
+  oauthRefreshTokensPurged: number;
+  oauthClientAssertionsPurged: number;
+  passwordResetTokensPurged: number;
+  bootstrapTokensPurged: number;
+  workspaceInvitationsPurged: number;
+  businessAppTokensPurged: number;
+  workerTokensPurged: number;
+}
+
+export function emptyExpiredAuthPurgeResult(): ExpiredAuthPurgeResult {
+  return {
+    authSessionsPurged: 0,
+    authVerificationsPurged: 0,
+    oauthAccessTokensPurged: 0,
+    oauthRefreshTokensPurged: 0,
+    oauthClientAssertionsPurged: 0,
+    passwordResetTokensPurged: 0,
+    bootstrapTokensPurged: 0,
+    workspaceInvitationsPurged: 0,
+    businessAppTokensPurged: 0,
+    workerTokensPurged: 0,
+  };
 }
 
 export interface RetentionRepository {
   collectReplayReceipts(): Promise<void>;
   progress(): Promise<RetentionProgress | null>;
   checkpoint(c: RetentionCutoffs): Promise<void>;
-  // Only called by isolated acceptance tests until F3 verifies cross-store deletion.
-  collectTransient(c: RetentionCutoffs, introducedAt: string): Promise<void>;
+  /** Collects grace-gated transient UI rows (`inbox_items`, `user_recent_items`). */
+  collectTransient(c: RetentionCutoffs, introducedAt: string): Promise<TransientPurgeResult | void>;
+  /** Collects expired ephemeral `timeline_cursors` immediately. */
+  collectExpiredCursors?(c: RetentionCutoffs): Promise<number>;
+  /** Collects local audit archive rows (`retention_audit_archive`, `worker_audit`) past `auditYears`. */
+  collectAuditArchive?(c: RetentionCutoffs): Promise<AuditArchivePurgeResult>;
+  /** Collects expired auth tokens, sessions, and invitations past `beforeIso`. */
+  collectExpiredAuth?(
+    beforeIso: string,
+    limit?: number,
+    nowIso?: string,
+  ): Promise<ExpiredAuthPurgeResult>;
   preview(cutoffs: RetentionCutoffs): Promise<RetentionPreview>;
   replayBacklog?(): Promise<ReplayBacklogSnapshot>;
   attachmentGcBacklog?(

@@ -1242,6 +1242,10 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
       workspaceId: WorkspaceId,
       nowIso: string,
     ): Promise<number> {
+      const nowMs = Date.parse(nowIso);
+      const staleNullLeaseBefore = Number.isFinite(nowMs)
+        ? new Date(nowMs - 3_600_000).toISOString()
+        : nowIso;
       const row = await runQuery(
         () =>
           executor
@@ -1251,8 +1255,14 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
             .where("outcome", "=", "in_progress")
             .where((eb) =>
               eb.or([
-                eb("lease_expires_at", "is", null),
-                eb("lease_expires_at", ">", nowIso),
+                eb.and([
+                  eb("lease_expires_at", "is not", null),
+                  eb("lease_expires_at", ">", nowIso),
+                ]),
+                eb.and([
+                  eb("lease_expires_at", "is", null),
+                  eb("created_at", ">", staleNullLeaseBefore),
+                ]),
               ]),
             )
             .executeTakeFirst(),
@@ -1347,16 +1357,23 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
     },
 
     async getExecutionStats(nowIso: string): Promise<AiExecutionStats> {
+      const nowMs = Date.parse(nowIso);
+      const staleNullLeaseBefore = Number.isFinite(nowMs)
+        ? new Date(nowMs - 3_600_000).toISOString()
+        : nowIso;
       const row = await runQuery(
         () =>
           executor
             .selectFrom("ai_execution_logs")
             .select([
-              sql<number>`COALESCE(SUM(CASE WHEN outcome = 'in_progress' AND (lease_expires_at IS NULL OR lease_expires_at > ${nowIso}) THEN 1 ELSE 0 END), 0)`.as(
+              sql<number>`COALESCE(SUM(CASE WHEN outcome = 'in_progress' AND ((lease_expires_at IS NOT NULL AND lease_expires_at > ${nowIso}) OR (lease_expires_at IS NULL AND created_at > ${staleNullLeaseBefore})) THEN 1 ELSE 0 END), 0)`.as(
                 "in_flight",
               ),
-              sql<number>`COALESCE(SUM(CASE WHEN outcome = 'in_progress' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ${nowIso} THEN 1 ELSE 0 END), 0)`.as(
+              sql<number>`COALESCE(SUM(CASE WHEN outcome = 'in_progress' AND ((lease_expires_at IS NOT NULL AND lease_expires_at <= ${nowIso}) OR (lease_expires_at IS NULL AND created_at <= ${staleNullLeaseBefore})) THEN 1 ELSE 0 END), 0)`.as(
                 "expired_in_flight",
+              ),
+              sql<string | null>`MIN(CASE WHEN outcome = 'in_progress' AND ((lease_expires_at IS NOT NULL AND lease_expires_at <= ${nowIso}) OR (lease_expires_at IS NULL AND created_at <= ${staleNullLeaseBefore})) THEN COALESCE(lease_expires_at, created_at) ELSE NULL END)`.as(
+                "oldest_expired_in_flight_at",
               ),
               sql<number>`COALESCE(SUM(CASE WHEN outcome = 'succeeded' THEN 1 ELSE 0 END), 0)`.as(
                 "succeeded",
@@ -1385,6 +1402,7 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
       return {
         inFlight: Number(row?.in_flight ?? 0),
         expiredInFlight: Number(row?.expired_in_flight ?? 0),
+        oldestExpiredInFlightAt: row?.oldest_expired_in_flight_at ?? null,
         succeeded: Number(row?.succeeded ?? 0),
         failed: Number(row?.failed ?? 0),
         denied: Number(row?.denied ?? 0),
@@ -1398,35 +1416,67 @@ export function createNotificationAndAiRepositories(ctx: KyselyRepoContext) {
     async purgeExecutionLogsBefore(
       beforeIso: string,
       limit = 1000,
+      nowIso?: string,
     ): Promise<number> {
       const capped = Math.max(1, Math.min(10000, Math.trunc(limit)));
-      const ids = await runQuery(
+      const effectiveNow = nowIso ?? new Date().toISOString();
+    const effectiveNowMs = Date.parse(effectiveNow);
+    const staleNullLeaseBefore = Number.isFinite(effectiveNowMs)
+      ? new Date(effectiveNowMs - 3_600_000).toISOString()
+      : effectiveNow;
+    const ids = await runQuery(
+      () =>
+        executor
+          .selectFrom("ai_execution_logs")
+          .select("id")
+          .where("created_at", "<", beforeIso)
+          .where((eb) =>
+            eb.or([
+              eb("outcome", "!=", "in_progress"),
+              eb.and([
+                eb("lease_expires_at", "is not", null),
+                eb("lease_expires_at", "<=", effectiveNow),
+              ]),
+              eb.and([
+                eb("lease_expires_at", "is", null),
+                eb("created_at", "<=", staleNullLeaseBefore),
+              ]),
+            ]),
+          )
+          .orderBy("created_at", "asc")
+          .orderBy("id", "asc")
+          .limit(capped)
+          .execute(),
+      mapError,
+      assertActive,
+    );
+    if (ids.length === 0) return 0;
+    let deleted = 0;
+    for (let i = 0; i < ids.length; i += IN_CLAUSE_BATCH_SIZE) {
+      const chunk = ids.slice(i, i + IN_CLAUSE_BATCH_SIZE).map((r) => r.id);
+      const res = await runQuery(
         () =>
           executor
-            .selectFrom("ai_execution_logs")
-            .select("id")
-            .where("outcome", "!=", "in_progress")
+            .deleteFrom("ai_execution_logs")
+            .where("id", "in", chunk)
             .where("created_at", "<", beforeIso)
-            .orderBy("created_at", "asc")
-            .orderBy("id", "asc")
-            .limit(capped)
-            .execute(),
+            .where((eb) =>
+              eb.or([
+                eb("outcome", "!=", "in_progress"),
+                eb.and([
+                  eb("lease_expires_at", "is not", null),
+                  eb("lease_expires_at", "<=", effectiveNow),
+                ]),
+                eb.and([
+                  eb("lease_expires_at", "is", null),
+                  eb("created_at", "<=", staleNullLeaseBefore),
+                ]),
+              ]),
+            )
+            .executeTakeFirst(),
         mapError,
         assertActive,
       );
-      if (ids.length === 0) return 0;
-      let deleted = 0;
-      for (let i = 0; i < ids.length; i += IN_CLAUSE_BATCH_SIZE) {
-        const chunk = ids.slice(i, i + IN_CLAUSE_BATCH_SIZE).map((r) => r.id);
-        const res = await runQuery(
-          () =>
-            executor
-              .deleteFrom("ai_execution_logs")
-              .where("id", "in", chunk)
-              .executeTakeFirst(),
-          mapError,
-          assertActive,
-        );
         deleted += Number(res.numDeletedRows ?? 0);
       }
       return deleted;

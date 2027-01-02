@@ -351,7 +351,10 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
       getMetrics: async (): Promise<ProodWorkerMetrics> => ({
         workerId: "wrk_test_metrics",
         running: isRunning,
-        outbox: { pending: 1, leased: 0, expiredLeases: 0, failed: 0, delivered: 5 },
+        outbox: {
+          pending: 1, leased: 0, expiredLeases: 0, failed: 0, delivered: 5,
+          oldestUndeliveredOccurredAt: secret,
+        },
         automation: { oldestDueAgeSeconds: null, pending: 0, leased: 0, expiredLeases: 0, confirmed: 2 },
         schedules: { oldestDueAgeSeconds: null, total: 1, enabled: 1, due: 0, leased: 0 },
         email: {
@@ -364,9 +367,10 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
           failed: 0,
           bounced: 0,
         },
-        ai: {
+        ai: JSON.parse(JSON.stringify({
           inFlight: 0,
-          expiredInFlight: 0,
+          expiredInFlight: 1,
+          oldestExpiredInFlightAt: "2025-12-31T23:00:00.000Z",
           succeeded: 2,
           failed: 0,
           denied: 0,
@@ -374,7 +378,8 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
           timeout: 0,
           totalTokens: 300,
           estimatedCostMicros: 500,
-        },
+          extraAiSecret: secret,
+        })),
         telemetry: {
           serviceName: secret, enabled: true, tracesEndpointConfigured: true,
           metricsEndpointConfigured: true, sampleRate: 1, queuedSpans: 0,
@@ -420,6 +425,28 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
             aiExecutionLogsPurged: secret,
             aiProposalsPurged: 9,
             csvExportJobsPurged: 10,
+            businessSnapshotsPurged: 11,
+            workflowDeliveriesPurged: 12,
+            taskRecurrenceRunsPurged: 13,
+            githubWebhookDeliveriesPurged: 14,
+            timelineCursorsPurged: 15,
+            inboxItemsPurged: 16,
+            userRecentItemsPurged: 17,
+            retentionAuditArchivePurged: 18,
+            workerAuditPurged: 19,
+            expiredAuth: {
+              authSessionsPurged: 1,
+              authVerificationsPurged: 2,
+              oauthAccessTokensPurged: 3,
+              oauthRefreshTokensPurged: 4,
+              oauthClientAssertionsPurged: 5,
+              passwordResetTokensPurged: 6,
+              bootstrapTokensPurged: 7,
+              workspaceInvitationsPurged: 8,
+              businessAppTokensPurged: 9,
+              workerTokensPurged: 10,
+              nestedAuthSecret: secret,
+            },
             extraSecret: secret,
           })),
           stalled: false,
@@ -428,6 +455,8 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
         effectiveWindows: JSON.parse(JSON.stringify({
           outboxDeliveredMs: 2592000000,
           aiExecutionLogsMs: 3888000000,
+          businessSnapshotsMs: 2592000000,
+          expiredAuthMs: 2592000000,
           extraSecret: secret,
           realtimeEventsMs: secret,
         })),
@@ -508,13 +537,36 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
           aiExecutionLogsPurged: 0,
           aiProposalsPurged: 9,
           csvExportJobsPurged: 10,
+          businessSnapshotsPurged: 11,
+          workflowDeliveriesPurged: 12,
+          taskRecurrenceRunsPurged: 13,
+          githubWebhookDeliveriesPurged: 14,
+          timelineCursorsPurged: 15,
+          inboxItemsPurged: 16,
+          userRecentItemsPurged: 17,
+          retentionAuditArchivePurged: 18,
+          workerAuditPurged: 19,
+          expiredAuth: {
+            authSessionsPurged: 1,
+            authVerificationsPurged: 2,
+            oauthAccessTokensPurged: 3,
+            oauthRefreshTokensPurged: 4,
+            oauthClientAssertionsPurged: 5,
+            passwordResetTokensPurged: 6,
+            bootstrapTokensPurged: 7,
+            workspaceInvitationsPurged: 8,
+            businessAppTokensPurged: 9,
+            workerTokensPurged: 10,
+          },
         },
         policy: { archiveYears: 5, trashDays: 30 },
         effectiveWindows: {
           outboxDeliveredMs: 2592000000,
           aiExecutionLogsMs: 3888000000,
+          businessSnapshotsMs: 2592000000,
+          expiredAuthMs: 2592000000,
         },
-        reservedPolicyFields: ["businessSnapshotsDays", "expiredAuthDays"],
+        reservedPolicyFields: [],
         replayBacklog: { count: 3, oldest: "2026-01-01T00:00:00.000Z" },
         attachmentGcBacklog: {
           overdueDeleting: 1,
@@ -534,12 +586,24 @@ describe("Stage 4 Hardening Part 1 (unit)", () => {
       },
     });
     expect(metrics.retention.policy).not.toHaveProperty("auditYears");
+    expect(metrics.outbox).toMatchObject({
+      pending: 1,
+      delivered: 5,
+      oldestUndeliveredOccurredAt: null,
+    });
     expect(metrics).toMatchObject({
       lastError: { phase: "email", code: "worker_error" },
       telemetry: { exportErrors: 2, lastExportError: "export_failed" },
       workerId: "wrk_test_metrics",
-      ai: { succeeded: 2, totalTokens: 300 },
+      ai: {
+        inFlight: 0,
+        expiredInFlight: 1,
+        oldestExpiredInFlightAt: "2025-12-31T23:00:00.000Z",
+        succeeded: 2,
+        totalTokens: 300,
+      },
     });
+    expect(metrics.ai).not.toHaveProperty("extraAiSecret");
 
     isRunning = false;
     const healthStopped = await fetch(`${handle.url}/healthz`);

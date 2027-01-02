@@ -17,6 +17,7 @@ import type {
   UserId,
   WorkspaceId,
 } from "@prood/domain";
+import { sql } from "kysely";
 import type { ProodDatabase } from "../schema.js";
 import { type KyselyRepoContext, runQuery } from "./shared.js";
 
@@ -321,6 +322,47 @@ export function createRecurrenceCsvRepositories(ctx: KyselyRepoContext): {
         assertActive,
       );
       return row ? mapRecurrenceRunRow(row) : null;
+    },
+
+    async purgeHistoricalRunsBefore(
+      beforeIso: string,
+      limit = 500,
+    ): Promise<number> {
+      const bounded = Math.max(0, Math.min(10_000, Math.trunc(limit)));
+      if (bounded === 0) {
+        return 0;
+      }
+      // Keep dedupe slots for recurrences still attached to source_task_id so
+      // uncomplete -> recomplete cannot spawn a duplicate occurrence.
+      const res = await runQuery(
+        () => sql<{ id: string }>`
+          DELETE FROM task_recurrence_runs
+          WHERE created_at < ${beforeIso}
+            AND NOT EXISTS (
+              SELECT 1
+              FROM task_recurrences tr
+              WHERE tr.id = task_recurrence_runs.recurrence_id
+                AND tr.task_id = task_recurrence_runs.source_task_id
+            )
+            AND id IN (
+              SELECT r.id
+              FROM task_recurrence_runs r
+              WHERE r.created_at < ${beforeIso}
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM task_recurrences tr
+                  WHERE tr.id = r.recurrence_id
+                    AND tr.task_id = r.source_task_id
+                )
+              ORDER BY r.created_at ASC, r.id ASC
+              LIMIT ${bounded}
+            )
+          RETURNING id
+        `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      return res.rows.length;
     },
   };
 
