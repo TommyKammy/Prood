@@ -50,7 +50,7 @@ pnpm check:boundaries
 pnpm test:unit
 for db in sqlite postgres; do
   export PROOD_TEST_DB="$db"
-  pnpm exec vitest run --project db-contracts --maxWorkers=2 --minWorkers=1
+  pnpm exec vitest run --project db-contracts --maxWorkers=2
   pnpm exec vitest run --project db-sla
   pnpm exec playwright test phase8.spec stage35-task-timeline stage5c-47-deferred-ui timelinekit-navigation --workers=1
   node scripts/verify-timelinekit-rollback.mjs "$previous" "$db"

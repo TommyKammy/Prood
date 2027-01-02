@@ -83,7 +83,7 @@ pnpm typecheck
 pnpm check:boundaries
 pnpm test:unit
 export PROOD_TEST_DB=sqlite
-pnpm exec vitest run --project db-contracts --maxWorkers=2 --minWorkers=1
+pnpm exec vitest run --project db-contracts --maxWorkers=2
 pnpm exec vitest run --project db-sla
 PROOD_TIMELINE_CHROME=1 pnpm exec playwright test timelinekit-navigation stage35-task-timeline
 PROOD_TIMELINE_BENCH=1 PROOD_TIMELINE_HISTORY=1 pnpm exec playwright test tk-m4-comparison

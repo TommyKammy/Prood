@@ -1,7 +1,7 @@
 // Supplementary evidence only. Never add internal calls to the public operation denominator.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
+import { vitest } from "./vitest-cli.mjs";
 
 import { checks, file, verifyInternal } from "./internal-audits.mjs";
 const db = process.env.PROOD_TEST_DB;
@@ -14,7 +14,6 @@ const output = "coverage/internal-audits-" + db + ".json";
 rmSync(output, { force: true });
 const paths = new Set(checks.map(([name]) => file(name)));
 const pattern = checks.map(([, title]) => RegExp.escape(title)).join("|");
-const vitest = createRequire(import.meta.url).resolve("vitest/vitest.mjs");
 execFileSync(process.execPath, [vitest, "run", ...paths, "-t", pattern, "--reporter=json",
   "--outputFile=" + output], { stdio: ["ignore", "ignore", "inherit"] });
 const report = JSON.parse(readFileSync(output, "utf8"));

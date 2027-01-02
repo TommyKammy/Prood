@@ -33,7 +33,7 @@ files=$(grep -hoE 'contracts/[a-zA-Z0-9.-]+.test.ts' docs/issue199-5[o-r]-operat
 # DBごとに PROOD_TEST_DB と PROOD_TRACE_DIR を指定し、PostgreSQLには専用の DATABASE_URL を使う。
 PROOD_TRACE_READS=1 pnpm exec vitest run --config scripts/mutation-trace.config.mjs \
   --reporter=default --reporter=json --outputFile.json="$PROOD_TRACE_DIR/$PROOD_TEST_DB.json" \
-  --minWorkers=1 --maxWorkers=3 --testTimeout=45000 $files
+  --maxWorkers=3 --testTimeout=45000 $files
 # 両DBの成功レポートと対応トレースを同じ空ディレクトリにまとめる。
 node scripts/control-read-acceptance.mjs "$TRACE_DIR" > /tmp/issue199-5t.md &&
   diff -u docs/issue199-5t-operations.md /tmp/issue199-5t.md

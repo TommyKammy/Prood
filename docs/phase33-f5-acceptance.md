@@ -63,5 +63,5 @@ Node.js 22.24.0。接続先は隔離したテスト環境。実行件数にmain 
 ```sh
 pnpm exec vitest run --project db-contracts stage2-16-backup stage2-13a-worker \
   stage3-20-collaboration stage4-26-ai stage3-18-knowledge stage3-17-attachments \
-  --maxWorkers=2 --minWorkers=1
+  --maxWorkers=2
 ```

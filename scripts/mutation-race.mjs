@@ -113,7 +113,7 @@ function run(dir, groups, db) {
   }
   console.log(db, out);
   execFileSync("pnpm", ["exec", "vitest", "run", "--config", "scripts/mutation-trace.config.mjs",
-    db === "postgres" ? "--maxWorkers=2" : "--maxWorkers=4", "--minWorkers=1", ...files], {
+    db === "postgres" ? "--maxWorkers=2" : "--maxWorkers=4", ...files], {
     stdio: "inherit", env: { ...process.env, PROOD_TRACE_DIR: out, PROOD_RACE_PLAN: path, PROOD_TEST_DB: db },
   });
   const records = readTrace(out, db);

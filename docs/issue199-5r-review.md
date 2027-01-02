@@ -31,7 +31,7 @@ files=$(grep '一覧・集計' docs/issue199-5o-operations.md | grep '— |$' |
   grep -oE 'contracts/[a-z0-9.-]+.test.ts' | sort -u | sed 's@^@tests/@')
 PROOD_TRACE_READS=1 pnpm exec vitest run --config scripts/mutation-trace.config.mjs \
   --reporter=default --reporter=json --outputFile.json="$PROOD_TRACE_DIR/$PROOD_TEST_DB.json" \
-  --minWorkers=1 --maxWorkers=3 --testTimeout=45000 $files
+  --maxWorkers=3 --testTimeout=45000 $files
 # 両DBの成功レポートと対応トレースを同じディレクトリにまとめる。
 node scripts/control-read-lists.mjs "$TRACE_DIR" > /tmp/issue199-5r.md &&
   diff -u docs/issue199-5r-operations.md /tmp/issue199-5r.md

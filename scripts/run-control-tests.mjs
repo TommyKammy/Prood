@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { rmSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { vitest } from "./vitest-cli.mjs";
 import { inventory, joinContracts, verifyRuns, verifyPending } from "./assessment-counts.mjs";
 import { lineEvidence } from "./control-results.mjs";
 import { contracts } from "./control-contracts.mjs";
@@ -19,7 +19,6 @@ const dir = "coverage/controls-" + db;
 rmSync(dir + "/assessment.json", { force: true });
 rmSync(report, { force: true });
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-const vitest = createRequire(import.meta.url).resolve("vitest/vitest.mjs");
 execFileSync(process.execPath, [vitest, "run", "--config", "scripts/control-coverage.config.mjs",
   "--reporter=json", "--outputFile=" + report], { stdio: "inherit" });
 const results = json(report);

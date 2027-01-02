@@ -44,7 +44,7 @@ dir=$(mktemp -d "$PWD/coverage/n9-XXXXXX")
 for db in sqlite postgres; do
   PROOD_TEST_DB="$db" PROOD_TRACE_DIR="$dir" PROOD_TRACE_READS=1 \
     pnpm exec vitest run --config scripts/mutation-trace.config.mjs \
-    --reporter=json --outputFile="$dir/$db.json" --minWorkers=1 --maxWorkers=3 --testTimeout=45000 || exit 1
+    --reporter=json --outputFile="$dir/$db.json" --maxWorkers=3 --testTimeout=45000 || exit 1
 done
 node scripts/check-rejection-evidence.mjs "$dir" --success --replays
 node scripts/control-write-evidence.mjs "$dir" > "$dir/operations.md"

@@ -3,11 +3,10 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRequire } from "node:module";
+import { vitest } from "./vitest-cli.mjs";
 
 const driver = process.env.PROOD_TEST_DB;
 if (!["sqlite", "postgres"].includes(driver)) throw new Error("Set PROOD_TEST_DB to sqlite or postgres");
-const vitest = createRequire(import.meta.url).resolve("vitest/vitest.mjs");
 const dir = mkdtempSync(join(tmpdir(), "prood-evidence-"));
 try {
   const file = join(dir, "observations.jsonl");
