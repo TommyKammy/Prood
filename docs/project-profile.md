@@ -247,7 +247,7 @@ Package manager: `pnpm@10.34.9` with committed `pnpm-lock.yaml`, Node.js `>=26.1
 
 | OSS / Component | Adopted Version Spec | Role / Boundary | Notes / Upgrade / Exit Strategy |
 | --- | --- | --- | --- |
-| `hono` / `@hono/node-server` | `^4.13.23` / `^2.1.11` | HTTP routing & Node server adapter (`apps/server`) | Thin transport adapter; Node startup isolated to `apps/server/src/index.ts` |
+| `hono` / `@hono/node-server` | `^4.13.28` / `^2.1.11` | HTTP routing & Node server adapter (`apps/server`) | Thin transport adapter; Node startup isolated to `apps/server/src/index.ts` |
 | `kysely` | `^0.29.9` | Typed query builder inside `@prood/persistence-common` | Isolated from `@prood/domain`, `@prood/contracts`, `@prood/application` |
 | `pg` / `better-sqlite3` | `^8.23.1` / `^13.2.0` | PostgreSQL & SQLite drivers (`@prood/persistence-{postgres,sqlite}`) | Tested separately on real PG 16/18 and real SQLite WAL files |
 | `better-auth` / `@better-auth/oauth-provider` | `^1.7.28` / `^1.7.28` | Auth sessions & Standalone OAuth 2.1 / OIDC issuer (`@prood/integration-better-auth`) | Standalone default; Enterprise profile cleanly delegates via `@prood/integration-enterprise-oidc` (`SEC-05`, `PR 43`) |
