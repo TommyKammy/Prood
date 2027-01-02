@@ -1151,4 +1151,299 @@ describe("Stage 2 hardening: worker outbox retry defaults and env parsing", () =
       }),
     ).toThrow(RangeError);
   });
+
+  it("reports retention stalled in getHealth and getMetrics after 15 minutes and clears on next success while keeping ok=true", async () => {
+    let nowMs = NOW_MS;
+    const clock: Clock = { now: () => new Date(nowMs) };
+    let storedProgress: {
+      lastSuccess: string;
+      lastPreview: string;
+      counts: Record<string, number>;
+    } | null = null;
+    const repos = {
+      ...createFakeRepos({
+        outbox: { purgeDeliveredBefore: async () => 0 },
+        automation: {
+          purgeUnconfirmedBefore: async () => 0,
+          purgeReceiptsBefore: async () => ({
+            deletedReceipts: 0,
+            deletedChecks: 0,
+            deletedDeliveries: 0,
+          }),
+        },
+        realtimeEvents: {
+          prune: async () => ({
+            deletedCount: 0,
+            prunedThroughTxid: "0",
+            prunedThroughSeq: 0,
+          }),
+        },
+      }),
+      retention: {
+        collectReplayReceipts: async () => {},
+        progress: async () => storedProgress,
+        checkpoint: async (c: { at: string }) => {
+          if (!storedProgress || storedProgress.lastSuccess < c.at) {
+            storedProgress = { lastSuccess: c.at, lastPreview: c.at, counts: {} };
+          }
+        },
+        collectTransient: async () => {},
+        preview: async () => ({}),
+      },
+    } as unknown as TransactionRepositories;
+
+    const worker = createProodWorker({
+      uow: createFakeUow(repos),
+      clock,
+      pollIntervalMs: 3_600_000,
+      retentionIntervalMs: 3_600_000,
+      schedulesEnabled: false,
+      approvalExpiryEnabled: false,
+      dueSoonEnabled: false,
+      onError: () => {},
+    });
+
+    try {
+      await worker.start();
+      expect(worker.getHealth()).toMatchObject({
+        ok: true,
+        retention: { enabled: true, stalled: false, lastRunAt: null },
+      });
+
+      // 15 minutes without any retention run -> stalled, yet health.ok stays true
+      nowMs += 15 * 60_000;
+      expect(worker.getHealth()).toMatchObject({
+        ok: true,
+        retention: { enabled: true, stalled: true, lastRunAt: null },
+      });
+      expect((await worker.getMetrics()).retention.stalled).toBe(true);
+
+      // Recovery on successful retention run
+      await worker.runRetentionOnce();
+      expect(worker.getHealth()).toMatchObject({
+        ok: true,
+        retention: {
+          enabled: true,
+          stalled: false,
+          lastRunAt: new Date(nowMs).toISOString(),
+        },
+      });
+      expect((await worker.getMetrics()).retention.stalled).toBe(false);
+
+      // Another 15 minutes elapsed after last success -> stalled again
+      nowMs += 15 * 60_000;
+      expect(worker.getHealth().retention?.stalled).toBe(true);
+      expect((await worker.getMetrics()).retention.stalled).toBe(true);
+
+      // Next run recovers
+      await worker.runRetentionOnce();
+      expect(worker.getHealth().retention?.stalled).toBe(false);
+      expect((await worker.getMetrics()).retention.stalled).toBe(false);
+
+      // Clock rollback followed by another run keeps stalled=true consistently across repeated reads
+      nowMs -= 60_000;
+      await worker.runRetentionOnce();
+      expect(worker.getHealth().retention?.stalled).toBe(true);
+      expect((await worker.getMetrics()).retention.stalled).toBe(true);
+      expect(worker.getHealth().retention?.stalled).toBe(true);
+
+      // Stopping resets in-memory retention state so a restarted lifecycle starts cleanly
+      await worker.stop();
+      await worker.start();
+      expect(worker.getHealth().retention?.stalled).toBe(false);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it("rejects invalid attachment durations and retentionWindows overrides in direct createProodWorker calls", () => {
+    const uow = createFakeUow(createFakeRepos());
+    expect(() =>
+      createProodWorker({ uow, attachmentGc: { deletedRetentionMs: -1 } }),
+    ).toThrow(RangeError);
+    expect(() =>
+      createProodWorker({ uow, attachmentGc: { deletedRetentionMs: 0 } }),
+    ).toThrow(RangeError);
+    expect(() =>
+      createProodWorker({
+        uow,
+        attachmentGc: { deletedRetentionMs: 29 * 86_400_000 },
+      }),
+    ).toThrow(/PROOD_ATTACHMENT_DELETED_RETENTION_SECONDS/);
+    expect(() =>
+      createProodWorker({ uow, attachmentGc: { uploadGraceMs: 100.5 } }),
+    ).toThrow(/PROOD_ATTACHMENT_UPLOAD_GRACE_SECONDS/);
+    expect(() =>
+      createProodWorker({ uow, retentionWindows: { aiExecutionLogsMs: 0 } }),
+    ).toThrow(/aiExecutionLogsMs/);
+    expect(() =>
+      createProodWorker({
+        uow,
+        retentionWindows: { realtimeEventsMs: 123.4 },
+      }),
+    ).toThrow(/realtimeEventsMs/);
+  });
+
+  it("resets retention lifecycle state only after an in-flight checkpoint settles during stop()", async () => {
+    vi.useFakeTimers();
+    let nowMs = NOW_MS;
+    const clock: Clock = { now: () => new Date(nowMs) };
+    let releaseCheckpoint!: () => void;
+    const checkpointStarted = new Promise<void>((resolve) => {
+      releaseCheckpoint = resolve;
+    });
+    let unblockCheckpoint!: () => void;
+    const checkpointGate = new Promise<void>((resolve) => {
+      unblockCheckpoint = resolve;
+    });
+    let storedProgress: {
+      lastSuccess: string;
+      lastPreview: string;
+      counts: Record<string, number>;
+    } | null = null;
+    const repos = {
+      ...createFakeRepos({
+        outbox: { purgeDeliveredBefore: async () => 0 },
+        automation: {
+          purgeUnconfirmedBefore: async () => 0,
+          purgeReceiptsBefore: async () => ({
+            deletedReceipts: 0,
+            deletedChecks: 0,
+            deletedDeliveries: 0,
+          }),
+        },
+        realtimeEvents: {
+          prune: async () => ({
+            deletedCount: 0,
+            prunedThroughTxid: "0",
+            prunedThroughSeq: 0,
+          }),
+        },
+      }),
+      retention: {
+        collectReplayReceipts: async () => {},
+        progress: async () => storedProgress,
+        checkpoint: async (c: { at: string }) => {
+          releaseCheckpoint();
+          await checkpointGate;
+          if (!storedProgress || storedProgress.lastSuccess < c.at) {
+            storedProgress = { lastSuccess: c.at, lastPreview: c.at, counts: {} };
+          }
+        },
+        collectTransient: async () => {},
+        preview: async () => ({}),
+      },
+    } as unknown as TransactionRepositories;
+
+    const worker = createProodWorker({
+      uow: createFakeUow(repos),
+      clock,
+      pollIntervalMs: 3_600_000,
+      retentionIntervalMs: 1_000,
+      schedulesEnabled: false,
+      approvalExpiryEnabled: false,
+      dueSoonEnabled: false,
+      onError: () => {},
+    });
+
+    try {
+      await worker.start();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await checkpointStarted;
+      const stopping = worker.stop();
+      unblockCheckpoint();
+      await stopping;
+
+      nowMs += 16 * 60_000;
+      await worker.start();
+      expect(worker.getHealth().retention).toEqual({
+        enabled: true,
+        stalled: false,
+        lastRunAt: null,
+      });
+
+      // Direct runRetentionOnce() must also be awaited by stop() before resetting lifecycle state.
+      let releaseDirectStart!: () => void;
+      const directStarted = new Promise<void>((resolve) => {
+        releaseDirectStart = resolve;
+      });
+      let unblockDirect!: () => void;
+      const directGate = new Promise<void>((resolve) => {
+        unblockDirect = resolve;
+      });
+      (repos as unknown as { retention: { checkpoint: (c: { at: string }) => Promise<void> } }).retention.checkpoint = async (c: { at: string }) => {
+        releaseDirectStart();
+        await directGate;
+        if (!storedProgress || storedProgress.lastSuccess < c.at) {
+          storedProgress = { lastSuccess: c.at, lastPreview: c.at, counts: {} };
+        }
+      };
+      const directRun = worker.runRetentionOnce();
+      await directStarted;
+      const directStop = worker.stop();
+      unblockDirect();
+      await Promise.all([directRun, directStop]);
+
+      nowMs += 16 * 60_000;
+      await worker.start();
+      expect(worker.getHealth().retention).toEqual({
+        enabled: true,
+        stalled: false,
+        lastRunAt: null,
+      });
+    } finally {
+      unblockCheckpoint();
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports effectiveWindows reflecting retentionWindows overrides alongside reservedPolicyFields", async () => {
+    let observedAiCutoff: string | undefined;
+    const repos = createFakeRepos({
+      outbox: { purgeDeliveredBefore: async () => 0 },
+      automation: {
+        purgeUnconfirmedBefore: async () => 0,
+        purgeReceiptsBefore: async () => ({
+          deletedReceipts: 0,
+          deletedChecks: 0,
+          deletedDeliveries: 0,
+        }),
+      },
+      realtimeEvents: {
+        prune: async () => ({
+          deletedCount: 0,
+          prunedThroughTxid: "0",
+          prunedThroughSeq: 0,
+        }),
+      },
+    });
+    const reposWithAi = {
+      ...repos,
+      ai: {
+        purgeExecutionLogsBefore: async (beforeIso: string) => {
+          observedAiCutoff = beforeIso;
+          return 0;
+        },
+      },
+    } as unknown as TransactionRepositories;
+
+    const worker = createProodWorker({
+      uow: createFakeUow(reposWithAi),
+      clock: fixedClock(),
+      retentionWindows: { aiExecutionLogsMs: 32 * 86_400_000 },
+    });
+    await worker.runRetentionOnce();
+    expect(observedAiCutoff).toBe(
+      new Date(NOW_MS - 32 * 86_400_000).toISOString(),
+    );
+    const metrics = await worker.getMetrics();
+    expect(metrics.retention.effectiveWindows?.aiExecutionLogsMs).toBe(
+      32 * 86_400_000,
+    );
+    expect(metrics.retention.reservedPolicyFields).toEqual([
+      "businessSnapshotsDays",
+      "expiredAuthDays",
+    ]);
+  });
 });

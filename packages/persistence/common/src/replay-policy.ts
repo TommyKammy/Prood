@@ -162,19 +162,21 @@ export async function collectReplayReceipts(tx: DbExecutor, driver: DbDriverKind
 
 // Count only work that still needs collection, not tombstones kept until cutover.
 export async function replayBacklog(db: DbExecutor, driver: DbDriverKind) {
-  const clockSql = sql.raw<string>(clock(driver));
+  const { time } = await db
+    .selectNoFrom(sql.raw<string>(clock(driver)).as("time"))
+    .executeTakeFirstOrThrow();
   const { count, oldest } = (await sql<{ count: string | number; oldest: string | null }>`
     SELECT count(*) AS count, min(deadline) AS oldest FROM (
       SELECT replay_retain_until AS deadline FROM idempotency_records
-        WHERE replay_retain_until <= ${clockSql}
+        WHERE replay_retain_until <= ${time}
       UNION ALL
       SELECT replay_expires_at AS deadline FROM idempotency_records
-        WHERE replay_expires_at <= ${clockSql} AND replay_retain_until > ${clockSql}
+        WHERE replay_expires_at <= ${time} AND replay_retain_until > ${time}
           AND (target_id <> 'purged' OR request_fingerprint <> 'purged' OR response_json <> '{}')
       UNION ALL
-      SELECT expires_at AS deadline FROM business_app_requests WHERE expires_at <= ${clockSql}
+      SELECT expires_at AS deadline FROM business_app_requests WHERE expires_at <= ${time}
       UNION ALL
-      SELECT retire_at AS deadline FROM legacy_replay_guards WHERE retire_at <= ${clockSql}
+      SELECT retire_at AS deadline FROM legacy_replay_guards WHERE retire_at <= ${time}
     ) pending`.execute(db)).rows[0]!;
   return { count: Number(count), oldest };
 }

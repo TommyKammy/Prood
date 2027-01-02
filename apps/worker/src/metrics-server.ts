@@ -48,19 +48,245 @@ const previewFields = new Set([
   "unknownDay", "unknownWeek", "overdueTransient",
 ]);
 
+const policyFields = new Set([
+  "archiveYears",
+  "auditYears",
+  "trashDays",
+  "inboxReadDays",
+  "inboxUnreadDays",
+  "recentItemsDays",
+  "outboxDeliveredDays",
+  "automationDays",
+  "realtimeEventsDays",
+  "emailNotificationsDays",
+  "scheduledJobRunsDays",
+  "aiExecutionLogsDays",
+  "aiProposalsDays",
+  "businessSnapshotsDays",
+  "expiredAuthDays",
+  "disabledUserReviewDays",
+]);
+
+const effectiveWindowFields = new Set([
+  "outboxDeliveredMs",
+  "automationUnconfirmedMs",
+  "automationReceiptsMs",
+  "realtimeEventsMs",
+  "emailNotificationsMs",
+  "scheduledJobRunsMs",
+  "aiExecutionLogsMs",
+  "aiProposalsMs",
+]);
+
+const allowedReservedPolicyFields = new Set([
+  "businessSnapshotsDays",
+  "expiredAuthDays",
+]);
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function sanitizeTimestamp(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+  return new Date(parsed).toISOString();
+}
+
+function sanitizePolicy(
+  policy: ProodWorkerMetrics["retention"]["policy"],
+) {
+  if (!policy || typeof policy !== "object") {
+    return undefined;
+  }
+  return Object.fromEntries(
+    Object.entries(policy).filter(
+      ([key, value]) =>
+        policyFields.has(key) &&
+        typeof value === "number" &&
+        Number.isSafeInteger(value) &&
+        value >= 0,
+    ),
+  );
+}
+
+function sanitizeReplayBacklog(
+  backlog: ProodWorkerMetrics["retention"]["replayBacklog"],
+) {
+  if (backlog === undefined) {
+    return undefined;
+  }
+  if (backlog === null || typeof backlog !== "object") {
+    return null;
+  }
+  return {
+    count: nonNegativeInt(backlog.count) ?? 0,
+    oldest: sanitizeTimestamp(backlog.oldest),
+  };
+}
+
+function sanitizeAttachmentGcBacklog(
+  backlog: ProodWorkerMetrics["retention"]["attachmentGcBacklog"],
+) {
+  if (backlog === undefined) {
+    return undefined;
+  }
+  if (backlog === null || typeof backlog !== "object") {
+    return null;
+  }
+  return {
+    overdueDeleting: nonNegativeInt(backlog.overdueDeleting) ?? 0,
+    overdueExpiredDeleted: nonNegativeInt(backlog.overdueExpiredDeleted) ?? 0,
+    overdueExpiredUploading:
+      nonNegativeInt(backlog.overdueExpiredUploading) ?? 0,
+    oldestOverdueAt: sanitizeTimestamp(backlog.oldestOverdueAt),
+  };
+}
+
+function sanitizeLastAttachmentGc(
+  result: ProodWorkerMetrics["retention"]["lastAttachmentGc"],
+) {
+  if (result === undefined) {
+    return undefined;
+  }
+  if (result === null || typeof result !== "object") {
+    return null;
+  }
+  return {
+    nowIso: sanitizeTimestamp(result.nowIso),
+    expiredUploadingClaimed: nonNegativeInt(result.expiredUploadingClaimed) ?? 0,
+    expiredDeletedClaimed: nonNegativeInt(result.expiredDeletedClaimed) ?? 0,
+    deletingPurged: nonNegativeInt(result.deletingPurged) ?? 0,
+    unregisteredSwept: nonNegativeInt(result.unregisteredSwept) ?? 0,
+    abandonedTempFilesRemoved:
+      nonNegativeInt(result.abandonedTempFilesRemoved) ?? 0,
+  };
+}
+
+function sanitizeLastResult(
+  result: ProodWorkerMetrics["retention"]["lastResult"],
+) {
+  if (result === undefined) {
+    return undefined;
+  }
+  if (result === null || typeof result !== "object") {
+    return null;
+  }
+  const receipts =
+    result.automationReceipts && typeof result.automationReceipts === "object"
+      ? {
+          deletedReceipts:
+            nonNegativeInt(result.automationReceipts.deletedReceipts) ?? 0,
+          deletedChecks:
+            nonNegativeInt(result.automationReceipts.deletedChecks) ?? 0,
+          deletedDeliveries:
+            nonNegativeInt(result.automationReceipts.deletedDeliveries) ?? 0,
+        }
+      : {
+          deletedReceipts: 0,
+          deletedChecks: 0,
+          deletedDeliveries: 0,
+        };
+  return {
+    nowIso: sanitizeTimestamp(result.nowIso) ?? "",
+    outboxDeliveredPurged: nonNegativeInt(result.outboxDeliveredPurged) ?? 0,
+    automationDeliveriesPurged:
+      nonNegativeInt(result.automationDeliveriesPurged) ?? 0,
+    automationReceipts: receipts,
+    realtimeEventsPurged: nonNegativeInt(result.realtimeEventsPurged) ?? 0,
+    emailNotificationsPurged:
+      nonNegativeInt(result.emailNotificationsPurged) ?? 0,
+    scheduledJobRunsPurged: nonNegativeInt(result.scheduledJobRunsPurged) ?? 0,
+    aiExecutionLogsPurged: nonNegativeInt(result.aiExecutionLogsPurged) ?? 0,
+    aiProposalsPurged: nonNegativeInt(result.aiProposalsPurged) ?? 0,
+    csvExportJobsPurged: nonNegativeInt(result.csvExportJobsPurged) ?? 0,
+  };
+}
+
+function sanitizeEffectiveWindows(
+  windows: ProodWorkerMetrics["retention"]["effectiveWindows"],
+) {
+  if (!windows || typeof windows !== "object") {
+    return undefined;
+  }
+  return Object.fromEntries(
+    Object.entries(windows).filter(
+      ([key, value]) =>
+        effectiveWindowFields.has(key) &&
+        typeof value === "number" &&
+        Number.isSafeInteger(value) &&
+        value >= 0,
+    ),
+  );
+}
+
+function sanitizeReservedPolicyFields(
+  fields: ProodWorkerMetrics["retention"]["reservedPolicyFields"],
+) {
+  if (!Array.isArray(fields)) {
+    return undefined;
+  }
+  return fields.filter(
+    (item): item is "businessSnapshotsDays" | "expiredAuthDays" =>
+      typeof item === "string" && allowedReservedPolicyFields.has(item),
+  );
+}
+
 function publicRetention(retention: ProodWorkerMetrics["retention"]) {
   const progress = retention.progress;
-  if (!progress) return retention;
+  const policy = sanitizePolicy(retention.policy);
+  const effectiveWindows = sanitizeEffectiveWindows(retention.effectiveWindows);
+  const reservedPolicyFields = sanitizeReservedPolicyFields(
+    retention.reservedPolicyFields,
+  );
+  const replayBacklog = sanitizeReplayBacklog(retention.replayBacklog);
+  const attachmentGcBacklog = sanitizeAttachmentGcBacklog(
+    retention.attachmentGcBacklog,
+  );
+  const lastAttachmentGc = sanitizeLastAttachmentGc(retention.lastAttachmentGc);
+  const lastResult = sanitizeLastResult(retention.lastResult);
   return {
-    ...retention,
-    progress: {
-      lastSuccess: progress.lastSuccess,
-      lastPreview: progress.lastPreview,
-      counts: Object.fromEntries(
-        Object.entries(progress.counts ?? {}).filter(([key, value]) =>
-          previewFields.has(key) && Number.isSafeInteger(value) && value >= 0),
-      ),
-    },
+    enabled: Boolean(retention.enabled),
+    runCount: nonNegativeInt(retention.runCount) ?? 0,
+    lastRunAt: sanitizeTimestamp(retention.lastRunAt),
+    ...(lastResult !== undefined ? { lastResult } : {}),
+    ...(retention.stalled !== undefined
+      ? { stalled: Boolean(retention.stalled) }
+      : {}),
+    ...(retention.cleanupOverdue !== undefined
+      ? { cleanupOverdue: Boolean(retention.cleanupOverdue) }
+      : {}),
+    ...(policy !== undefined ? { policy } : {}),
+    ...(effectiveWindows !== undefined ? { effectiveWindows } : {}),
+    ...(reservedPolicyFields !== undefined ? { reservedPolicyFields } : {}),
+    ...(lastAttachmentGc !== undefined ? { lastAttachmentGc } : {}),
+    ...(replayBacklog !== undefined ? { replayBacklog } : {}),
+    ...(attachmentGcBacklog !== undefined ? { attachmentGcBacklog } : {}),
+    ...(progress === undefined
+      ? {}
+      : progress === null
+        ? { progress: null }
+        : {
+            progress: {
+              lastSuccess: sanitizeTimestamp(progress.lastSuccess) ?? "",
+              lastPreview: sanitizeTimestamp(progress.lastPreview) ?? "",
+              counts: Object.fromEntries(
+                Object.entries(progress.counts ?? {}).filter(
+                  ([key, value]) =>
+                    previewFields.has(key) &&
+                    Number.isSafeInteger(value) &&
+                    value >= 0,
+                ),
+              ),
+            },
+          }),
   };
 }
 
@@ -136,6 +362,15 @@ export async function startWorkerMetricsServer(input: {
             workerId: health.workerId,
             running: health.running,
             poll: health.poll,
+            ...(health.retention
+              ? {
+                  retention: {
+                    enabled: Boolean(health.retention.enabled),
+                    stalled: Boolean(health.retention.stalled),
+                    lastRunAt: sanitizeTimestamp(health.retention.lastRunAt),
+                  },
+                }
+              : {}),
             lastError: publicError(health.lastError),
           }),
         );
