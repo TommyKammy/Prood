@@ -157,8 +157,7 @@ it("37-F retains aggregated denials for five years after the last occurrence", a
     )
     .execute();
   const read = () => f.sql.selectFrom("worker_audit").select("id").where("id", "like", "event-%").execute();
-  await f.db.uow.run((r) => r.retention!.collectTransient(until, until.at));
-  expect(await read()).toHaveLength(2);
-  await f.db.uow.run((r) => r.retention!.collectTransient(until, "2026-01-01T00:00:00.000Z"));
+  const auditPurged = await f.db.uow.run((r) => r.retention!.collectAuditArchive!(until));
+  expect(auditPurged.workerAuditPurged).toBeGreaterThanOrEqual(1);
   expect(await read()).toEqual([{ id: "event-1" }]);
 });

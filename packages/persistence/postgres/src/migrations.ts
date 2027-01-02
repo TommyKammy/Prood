@@ -6,6 +6,7 @@ import {
   integrationTaskMigration,
   taskSourceMigration,
   replayMigration, replayCutoverMigration, dedicatedReplayMigration,
+  retentionGraceAndIndexesMigration,
   workerMigration, workerJobMigration, workerResultMigration, workerInboxMigration, workerAuditMigration,
   businessAppOperationMigration,
   businessAppAuthMigration,
@@ -2105,4 +2106,5 @@ export const POSTGRES_MIGRATIONS: readonly MigrationDefinition[] = [
   replayMigration("postgres"),
   replayCutoverMigration,
   dedicatedReplayMigration,
+  retentionGraceAndIndexesMigration,
 ];

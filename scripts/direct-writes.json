@@ -387,6 +387,7 @@
     "1 createAutomationRepositories.firstCheck insertInto:automation_checks",
     "1 createAutomationRepositories.insertIfAbsent insertInto:published_rule_revisions",
     "1 createAutomationRepositories.insertRunSlotIfAbsent insertInto:scheduled_job_runs",
+    "1 createAutomationRepositories.purgeConfirmedBefore sql:DELETE FROM:workflow_deliveries",
     "1 createAutomationRepositories.purgeReceiptsBefore sql:DELETE FROM:automation_checks",
     "1 createAutomationRepositories.purgeReceiptsBefore sql:DELETE FROM:automation_deliveries",
     "1 createAutomationRepositories.purgeReceiptsBefore sql:DELETE FROM:automation_receipts",
@@ -473,6 +474,7 @@
     "1 createDevFlowRepositories.deleteWebhook deleteFrom:project_github_webhooks",
     "1 createDevFlowRepositories.moveTasksToCycle updateTable:tasks",
     "1 createDevFlowRepositories.moveTasksToCycleWithIds updateTable:tasks",
+    "1 createDevFlowRepositories.purgeDeliveriesBefore sql:UPDATE:github_webhook_deliveries",
     "1 createDevFlowRepositories.softDeleteCycle updateTable:project_cycles",
     "1 createDevFlowRepositories.tryInsertDelivery insertInto:github_webhook_deliveries",
     "1 createDevFlowRepositories.updateCycle updateTable:project_cycles",
@@ -521,6 +523,7 @@
     "1 createOutboxAndRealtimeRepositories.markRetry updateTable:outbox_events",
     "2 createOutboxAndRealtimeRepositories.prune sql:DELETE FROM:realtime_events",
     "1 createOutboxAndRealtimeRepositories.prune updateTable:realtime_retention_state",
+    "1 createOutboxAndRealtimeRepositories.purgeBusinessSnapshotsBefore sql:DELETE FROM:business_event_data",
     "1 createOutboxAndRealtimeRepositories.purgeDeliveredBefore sql:DELETE FROM:outbox_events",
     "1 createOutboxAndRealtimeRepositories.renewLease updateTable:outbox_events",
     "1 createOutboxAndRealtimeRepositories.rotateEpoch deleteFrom:realtime_events",
@@ -610,6 +613,7 @@
     "1 createRecurrenceCsvRepositories.deleteByTaskId deleteFrom:task_recurrences",
     "1 createRecurrenceCsvRepositories.markReady updateTable:csv_export_jobs",
     "1 createRecurrenceCsvRepositories.purgeExpiredBefore deleteFrom:csv_export_jobs",
+    "1 createRecurrenceCsvRepositories.purgeHistoricalRunsBefore sql:DELETE FROM:task_recurrence_runs",
     "1 createRecurrenceCsvRepositories.recordRun insertInto:task_recurrence_runs",
     "1 createRecurrenceCsvRepositories.transferToTask updateTable:task_recurrences",
     "1 createRecurrenceCsvRepositories.updateProjectForTaskIds updateTable:task_recurrences",
@@ -617,12 +621,22 @@
   ],
   "packages/persistence/common/src/repositories/retention.ts": [
     "1 archiveAudit sql:INSERT INTO:retention_audit_archive",
-    "1 retentionRepository.checkpoint sql:INSERT INTO:retention_progress",
+    "2 retentionRepository.checkpoint sql:INSERT INTO:retention_progress",
+    "1 retentionRepository.collectAuditArchive sql:DELETE FROM:retention_audit_archive",
+    "1 retentionRepository.collectAuditArchive sql:DELETE FROM:worker_audit",
+    "2 retentionRepository.collectExpiredAuth sql:DELETE FROM:auth_session",
+    "1 retentionRepository.collectExpiredAuth sql:DELETE FROM:auth_verification",
+    "1 retentionRepository.collectExpiredAuth sql:DELETE FROM:oauthAccessToken",
+    "1 retentionRepository.collectExpiredAuth sql:DELETE FROM:oauthClientAssertion",
+    "2 retentionRepository.collectExpiredAuth sql:DELETE FROM:oauthRefreshToken",
+    "1 retentionRepository.collectExpiredAuth.collectTextAuthRows sql:DELETE FROM:bootstrap_tokens",
+    "1 retentionRepository.collectExpiredAuth.collectTextAuthRows sql:DELETE FROM:business_app_tokens",
+    "1 retentionRepository.collectExpiredAuth.collectTextAuthRows sql:DELETE FROM:password_reset_tokens",
+    "1 retentionRepository.collectExpiredAuth.collectTextAuthRows sql:DELETE FROM:worker_tokens",
+    "1 retentionRepository.collectExpiredAuth.collectTextAuthRows sql:DELETE FROM:workspace_invitations",
+    "1 retentionRepository.collectExpiredCursors sql:DELETE FROM:timeline_cursors",
     "1 retentionRepository.collectTransient sql:DELETE FROM:inbox_items",
-    "1 retentionRepository.collectTransient sql:DELETE FROM:retention_audit_archive",
-    "1 retentionRepository.collectTransient sql:DELETE FROM:timeline_cursors",
-    "1 retentionRepository.collectTransient sql:DELETE FROM:user_recent_items",
-    "1 retentionRepository.collectTransient sql:DELETE FROM:worker_audit"
+    "1 retentionRepository.collectTransient sql:DELETE FROM:user_recent_items"
   ],
   "packages/persistence/common/src/repositories/status-values.ts": [
     "1 setStatusValues deleteFrom:task_custom_field_values",
@@ -705,6 +719,9 @@
     "1 createWorkspacesAndAdminRepositories.upsert insertInto:user_ui_preferences",
     "1 createWorkspacesAndAdminRepositories.upsert insertInto:workspace_settings",
     "1 createWorkspacesAndAdminRepositories.upsertOooDelegationLink insertInto:user_workspace_ooo_delegations"
+  ],
+  "packages/persistence/common/src/retention-migration.ts": [
+    "1 <module> sql:ALTER TABLE:retention_progress"
   ],
   "packages/persistence/common/src/status-fields.ts": [
     "1 migrateStatusFilters updateTable:project_view_tabs",

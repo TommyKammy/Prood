@@ -1268,7 +1268,15 @@ export interface ProodDatabase {
   oauthClient: OAuthClientTable;
   oauthRefreshToken: OAuthRefreshTokenTable;
   oauthAccessToken: OAuthAccessTokenTable;
+  oauthClientAssertion: { id: string; expiresAt: string | Date };
   oauthConsent: OAuthConsentTable;
+  retention_progress: {
+    singleton: number;
+    last_success: string;
+    last_preview: string;
+    counts_json: string;
+    transient_introduced_at: string | null;
+  };
   projects: ProjectTable;
   project_memberships: ProjectMembershipTable;
   project_overviews: {

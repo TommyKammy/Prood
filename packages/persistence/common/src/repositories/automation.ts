@@ -1,5 +1,5 @@
 import { businessEvents } from "../business-events.js";
-import { dueAgeSeconds, type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, runQuery, toOutboxEventRecord } from "./shared.js";
+import { dueAgeSeconds, extractSafeOperationId, type KyselyRepoContext, IN_CLAUSE_BATCH_SIZE, runQuery, toOutboxEventRecord } from "./shared.js";
 import { sql } from "kysely";
 import type {
   ApprovalOperationReflectionRecord,
@@ -953,6 +953,131 @@ export function createAutomationRepositories(ctx: KyselyRepoContext) {
         assertActive,
       );
       return true;
+    },
+
+    async purgeConfirmedBefore(beforeIso, limit = 500): Promise<number> {
+      const bounded = Math.max(0, Math.min(10_000, Math.trunc(limit)));
+      if (bounded === 0) {
+        return 0;
+      }
+      // Single chronological keyset scan across both ordinary and
+      // operation.requested deliveries (parsed safely in TS, never via PG
+      // ::jsonb cast, which throws on escaped NUL or out-of-range numeric
+      // literals). Sustained arrivals of non-request deliveries never starve
+      // older orphaned/corrupt operation.requested rows, and preserved
+      // operation.requested rows never starve newer rows.
+      const pageSize = Math.min(500, bounded);
+      let cursorConfirmedAt: string | null = null;
+      let cursorSeq: string | number | null = null;
+      const eligibleIds: string[] = [];
+
+      while (eligibleIds.length < bounded) {
+        const cursorFilter: ReturnType<typeof sql> =
+          cursorConfirmedAt !== null && cursorSeq !== null
+            ? sql`AND (confirmed_at > ${cursorConfirmedAt} OR (confirmed_at = ${cursorConfirmedAt} AND seq > ${cursorSeq}))`
+            : sql``;
+        const page = await runQuery(
+          () => sql<{
+            id: string;
+            seq: string | number;
+            confirmed_at: string;
+            event_type: string;
+            workspace_id: string;
+            payload_json: string | null;
+          }>`
+            SELECT
+              id,
+              seq,
+              confirmed_at,
+              event_type,
+              workspace_id,
+              CASE WHEN event_type = 'operation.requested' THEN payload_json ELSE NULL END AS payload_json
+            FROM workflow_deliveries
+            WHERE confirmed_at IS NOT NULL
+              AND confirmed_at < ${beforeIso}
+              ${cursorFilter}
+            ORDER BY confirmed_at ASC, seq ASC
+            LIMIT ${pageSize}
+          `.execute(executor),
+          mapError,
+          assertActive,
+        );
+        if (page.rows.length === 0) {
+          break;
+        }
+        const last = page.rows[page.rows.length - 1]!;
+        cursorConfirmedAt = last.confirmed_at;
+        cursorSeq = last.seq;
+
+        const opRefs = new Map<string, { workspaceId: string; operationId: string }>();
+        const opsByWorkspace = new Map<string, Set<string>>();
+        for (const row of page.rows) {
+          if (row.event_type !== "operation.requested" || !row.payload_json) continue;
+          const opId = extractSafeOperationId(row.payload_json);
+          if (!opId) continue;
+          opRefs.set(row.id, { workspaceId: row.workspace_id, operationId: opId });
+          let set = opsByWorkspace.get(row.workspace_id);
+          if (!set) {
+            set = new Set();
+            opsByWorkspace.set(row.workspace_id, set);
+          }
+          set.add(opId);
+        }
+        const existingOps = new Set<string>();
+        for (const [workspaceId, opIdSet] of opsByWorkspace) {
+          const opIds = Array.from(opIdSet);
+          for (let i = 0; i < opIds.length; i += 200) {
+            const chunk = opIds.slice(i, i + 200);
+            const rows = await runQuery(
+              () =>
+                executor
+                  .selectFrom("approval_operations")
+                  .select(["id"])
+                  .where("workspace_id", "=", workspaceId)
+                  .where("id", "in", chunk)
+                  .execute(),
+              mapError,
+              assertActive,
+            );
+            for (const r of rows) {
+              existingOps.add(`${workspaceId}\0${r.id}`);
+            }
+          }
+        }
+        for (const row of page.rows) {
+          if (eligibleIds.length >= bounded) break;
+          if (row.event_type !== "operation.requested") {
+            eligibleIds.push(row.id);
+            continue;
+          }
+          const ref = opRefs.get(row.id);
+          if (!ref || !existingOps.has(`${ref.workspaceId}\0${ref.operationId}`)) {
+            eligibleIds.push(row.id);
+          }
+        }
+        if (page.rows.length < pageSize) {
+          break;
+        }
+      }
+
+      let deletedCount = 0;
+      for (let i = 0; i < eligibleIds.length; i += 200) {
+        const chunk = eligibleIds.slice(i, i + 200);
+        const idsSql = sql.join(chunk.map((id) => sql`${id}`), sql`, `);
+        const res = await runQuery(
+          () => sql<{ id: string }>`
+            DELETE FROM workflow_deliveries
+            WHERE id IN (${idsSql})
+              AND confirmed_at IS NOT NULL
+              AND confirmed_at < ${beforeIso}
+            RETURNING id
+          `.execute(executor),
+          mapError,
+          assertActive,
+        );
+        deletedCount += res.rows.length;
+      }
+      return deletedCount;
     },
   };
 

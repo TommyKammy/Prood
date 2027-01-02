@@ -1,6 +1,10 @@
 import type { AutomationReceiptPurgeResult } from "./automation.js";
 import type { Clock } from "./index.js";
 import type { UnitOfWork } from "./persistence.js";
+import {
+  emptyExpiredAuthPurgeResult,
+  type ExpiredAuthPurgeResult,
+} from "./retention-policy.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -17,6 +21,11 @@ export interface RetentionWindows {
   scheduledJobRunsMs?: number;
   aiExecutionLogsMs?: number;
   aiProposalsMs?: number;
+  businessSnapshotsMs?: number;
+  expiredAuthMs?: number;
+  workflowDeliveriesMs?: number;
+  taskRecurrenceRunsMs?: number;
+  githubWebhookDeliveriesMs?: number;
 }
 
 export interface RetentionPurgeDeps {
@@ -36,20 +45,35 @@ export interface RetentionPurgeInput {
   scheduledJobRunsBefore?: string;
   aiExecutionLogsBefore?: string;
   aiProposalsBefore?: string;
+  businessSnapshotsBefore?: string;
+  expiredAuthBefore?: string;
+  workflowDeliveriesBefore?: string;
+  taskRecurrenceRunsBefore?: string;
+  githubWebhookDeliveriesBefore?: string;
   limit?: number;
 }
 
 export interface RetentionPurgeResult {
   nowIso: string;
   outboxDeliveredPurged: number;
+  businessSnapshotsPurged: number;
   automationDeliveriesPurged: number;
   automationReceipts: AutomationReceiptPurgeResult;
+  workflowDeliveriesPurged: number;
+  taskRecurrenceRunsPurged: number;
+  githubWebhookDeliveriesPurged: number;
   realtimeEventsPurged: number;
   emailNotificationsPurged: number;
   scheduledJobRunsPurged: number;
   aiExecutionLogsPurged: number;
   aiProposalsPurged: number;
   csvExportJobsPurged: number;
+  expiredAuth: ExpiredAuthPurgeResult;
+  timelineCursorsPurged: number;
+  inboxItemsPurged: number;
+  userRecentItemsPurged: number;
+  retentionAuditArchivePurged: number;
+  workerAuditPurged: number;
 }
 
 const DEFAULT_WINDOWS: Required<RetentionWindows> = {
@@ -63,6 +87,11 @@ const DEFAULT_WINDOWS: Required<RetentionWindows> = {
   // IANA timezones (max 31 days + UTC offset margin) are never truncated.
   aiExecutionLogsMs: 45 * DAY_MS,
   aiProposalsMs: 30 * DAY_MS,
+  businessSnapshotsMs: 30 * DAY_MS,
+  expiredAuthMs: 30 * DAY_MS,
+  workflowDeliveriesMs: 30 * DAY_MS,
+  taskRecurrenceRunsMs: 30 * DAY_MS,
+  githubWebhookDeliveriesMs: 30 * DAY_MS,
 };
 
 function resolveBeforeIso(
@@ -105,7 +134,15 @@ export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
     }
     const nowIso = now.toISOString();
     const nowMs = now.getTime();
-    const windows = { ...DEFAULT_WINDOWS, ...(deps.windows ?? {}) };
+    const windows: Required<RetentionWindows> = { ...DEFAULT_WINDOWS };
+    if (deps.windows) {
+      for (const key of Object.keys(DEFAULT_WINDOWS) as (keyof RetentionWindows)[]) {
+        const value = deps.windows[key];
+        if (value !== undefined) {
+          windows[key] = value;
+        }
+      }
+    }
     const limit = input.limit ?? deps.limit;
 
     const outboxBefore = resolveBeforeIso(
@@ -148,6 +185,52 @@ export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
       input.aiProposalsBefore,
       windows.aiProposalsMs,
     );
+    const businessSnapshotsBefore = resolveBeforeIso(
+      nowMs,
+      input.businessSnapshotsBefore,
+      windows.businessSnapshotsMs,
+    );
+    const expiredAuthBefore = resolveBeforeIso(
+      nowMs,
+      input.expiredAuthBefore,
+      windows.expiredAuthMs,
+    );
+    if (
+      expiredAuthBefore !== undefined &&
+      Date.parse(expiredAuthBefore) > nowMs
+    ) {
+      throw new RangeError(
+        `Invalid retention cutoff: expiredAuthBefore cannot be in the future (${expiredAuthBefore})`,
+      );
+    }
+    const workflowDeliveriesBefore = resolveBeforeIso(
+      nowMs,
+      input.workflowDeliveriesBefore,
+      windows.workflowDeliveriesMs,
+    );
+    const taskRecurrenceRunsBefore = resolveBeforeIso(
+      nowMs,
+      input.taskRecurrenceRunsBefore,
+      windows.taskRecurrenceRunsMs,
+    );
+    const githubWebhookDeliveriesBefore = resolveBeforeIso(
+      nowMs,
+      input.githubWebhookDeliveriesBefore,
+      windows.githubWebhookDeliveriesMs,
+    );
+
+    const businessSnapshotsPurged =
+      businessSnapshotsBefore === undefined
+        ? 0
+        : await deps.uow.run(async (repos) => {
+            if (!repos.outbox.purgeBusinessSnapshotsBefore) {
+              return 0;
+            }
+            return repos.outbox.purgeBusinessSnapshotsBefore(
+              businessSnapshotsBefore,
+              limit ?? 500,
+            );
+          });
 
     const outboxDeliveredPurged =
       outboxBefore === undefined
@@ -156,7 +239,11 @@ export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
             if (!repos.outbox.purgeDeliveredBefore) {
               throw new Error("outbox.purgeDeliveredBefore is not implemented");
             }
-            return repos.outbox.purgeDeliveredBefore(outboxBefore, limit);
+            return repos.outbox.purgeDeliveredBefore(
+              outboxBefore,
+              limit,
+              { respectBusinessSnapshots: true },
+            );
           });
 
     const automationDeliveriesPurged =
@@ -185,6 +272,45 @@ export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
               );
             }
             return repos.automation.purgeReceiptsBefore(receiptsBefore, limit);
+          });
+
+    const workflowDeliveriesPurged =
+      workflowDeliveriesBefore === undefined
+        ? 0
+        : await deps.uow.run(async (repos) => {
+            if (!repos.workflowDeliveries?.purgeConfirmedBefore) {
+              return 0;
+            }
+            return repos.workflowDeliveries.purgeConfirmedBefore(
+              workflowDeliveriesBefore,
+              limit ?? 500,
+            );
+          });
+
+    const taskRecurrenceRunsPurged =
+      taskRecurrenceRunsBefore === undefined
+        ? 0
+        : await deps.uow.run(async (repos) => {
+            if (!repos.taskRecurrences?.purgeHistoricalRunsBefore) {
+              return 0;
+            }
+            return repos.taskRecurrences.purgeHistoricalRunsBefore(
+              taskRecurrenceRunsBefore,
+              limit ?? 500,
+            );
+          });
+
+    const githubWebhookDeliveriesPurged =
+      githubWebhookDeliveriesBefore === undefined
+        ? 0
+        : await deps.uow.run(async (repos) => {
+            if (!repos.devFlow?.purgeDeliveriesBefore) {
+              return 0;
+            }
+            return repos.devFlow.purgeDeliveriesBefore(
+              githubWebhookDeliveriesBefore,
+              limit ?? 500,
+            );
           });
 
     const realtimeEventsPurged =
@@ -225,7 +351,7 @@ export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
             if (!repos.ai?.purgeExecutionLogsBefore) {
               return 0;
             }
-            return repos.ai.purgeExecutionLogsBefore(aiLogsBefore, limit);
+            return repos.ai.purgeExecutionLogsBefore(aiLogsBefore, limit, nowIso);
           });
 
     const aiProposalsPurged =
@@ -245,17 +371,41 @@ export function createRetentionPurgeUseCase(deps: RetentionPurgeDeps) {
       return repos.csvExportJobs.purgeExpiredBefore(nowIso, limit ?? 500);
     });
 
+    const expiredAuth: ExpiredAuthPurgeResult =
+      expiredAuthBefore === undefined
+        ? emptyExpiredAuthPurgeResult()
+        : await deps.uow.run(async (repos) => {
+            if (!repos.retention?.collectExpiredAuth) {
+              return emptyExpiredAuthPurgeResult();
+            }
+            return repos.retention.collectExpiredAuth(
+              expiredAuthBefore,
+              limit ?? 500,
+              nowIso,
+            );
+          });
+
     return {
       nowIso,
       outboxDeliveredPurged,
+      businessSnapshotsPurged,
       automationDeliveriesPurged,
       automationReceipts,
+      workflowDeliveriesPurged,
+      taskRecurrenceRunsPurged,
+      githubWebhookDeliveriesPurged,
       realtimeEventsPurged,
       emailNotificationsPurged,
       scheduledJobRunsPurged,
       aiExecutionLogsPurged,
       aiProposalsPurged,
       csvExportJobsPurged,
+      expiredAuth,
+      timelineCursorsPurged: 0,
+      inboxItemsPurged: 0,
+      userRecentItemsPurged: 0,
+      retentionAuditArchivePurged: 0,
+      workerAuditPurged: 0,
     };
   }
 

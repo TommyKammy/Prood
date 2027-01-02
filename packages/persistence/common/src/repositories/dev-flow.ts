@@ -957,6 +957,54 @@ export function createDevFlowRepositories(ctx: KyselyRepoContext): {
       return rows.map(toGithubWebhookDeliveryRecord);
     },
 
+    async purgeDeliveriesBefore(
+      beforeIso: string,
+      limit = 500,
+    ): Promise<number> {
+      const bounded = Math.max(0, Math.min(10_000, Math.trunc(limit)));
+      if (bounded === 0) {
+        return 0;
+      }
+      // Scrub non-essential business metadata from terminal deliveries while
+      // retaining (webhook_id, delivery_id, payload_sha256, outcome) so webhook
+      // replay protection never regresses.
+      const eligible = sql`
+        outcome IN ('processed', 'ignored', 'failed')
+        AND COALESCE(processed_at, received_at) < ${beforeIso}
+        AND (
+          summary IS NOT NULL
+          OR matched_task_ids_json <> '[]'
+          OR transitioned_task_ids_json <> '[]'
+          OR created_task_id IS NOT NULL
+          OR action IS NOT NULL
+          OR repository_full_name IS NOT NULL
+        )
+      `;
+      const res = await runQuery(
+        () => sql<{ id: string }>`
+          UPDATE github_webhook_deliveries
+          SET summary = NULL,
+              matched_task_ids_json = '[]',
+              transitioned_task_ids_json = '[]',
+              created_task_id = NULL,
+              action = NULL,
+              repository_full_name = NULL
+          WHERE ${eligible}
+            AND id IN (
+              SELECT id
+              FROM github_webhook_deliveries
+              WHERE ${eligible}
+              ORDER BY received_at ASC, id ASC
+              LIMIT ${bounded}
+            )
+          RETURNING id
+        `.execute(executor),
+        mapError,
+        assertActive,
+      );
+      return res.rows.length;
+    },
+
     async upsertTaskGithubLink(
       input: TaskGithubLinkRecord,
     ): Promise<TaskGithubLinkRecord> {

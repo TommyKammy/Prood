@@ -877,7 +877,7 @@ describe(`Stage 2 PR 13a unified worker, retention & SSE (${targetDb})`, () => {
 
     const dbV13 = isolated.openClient();
     const upgrade = await dbV13.migrate();
-    expect(upgrade).toEqual({ appliedVersions: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89], currentVersion: 89 });
+    expect(upgrade).toEqual({ appliedVersions: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90], currentVersion: 90 });
 
     const deliveryRow = await dbV13.kysely
       .selectFrom("automation_deliveries")
@@ -1836,6 +1836,1594 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
     await db.close();
   });
 
+  it("collects operational, audit, transient, auth, and stuck AI telemetry in production retention (#205 3-B)", async () => {
+    const isolated = await createIsolatedDb();
+    const db = isolated.openClient();
+    await db.migrate();
+    const ids = createSystemIdGenerator();
+    const workspaceId = await seedWorkspace(db, ids, { slug: "stage-3b" });
+    const projectId = await seedProject(db, ids, workspaceId, "Stage 3-B");
+    const baseMs = Date.parse("2026-07-01T12:00:00.000Z");
+    const clock = createTestClock(new Date(baseMs).toISOString());
+    const isoAt = (offsetMs: number) => new Date(baseMs + offsetMs).toISOString();
+    const uid = ids.next("usr");
+    const authUserId = `au_${uid}`;
+    const authUserEmail = "stage3b@example.test";
+    await db.kysely.insertInto("users").values({
+      id: uid,
+      display_name: "Stage 3B User",
+      email: authUserEmail,
+      disabled_at: null,
+      tokens_valid_after: null,
+      created_at: isoAt(-120 * DAY_MS),
+      updated_at: isoAt(-120 * DAY_MS),
+    }).execute();
+    await db.kysely.insertInto("auth_user").values({
+      id: authUserId,
+      name: "Stage 3B",
+      email: authUserEmail,
+      emailVerified: targetDb === "postgres" ? true : 1,
+      image: null,
+      createdAt: isoAt(-120 * DAY_MS),
+      updatedAt: isoAt(-120 * DAY_MS),
+    } as never).execute();
+
+    // 1. Audit archive: 5.5y old rows purged WITHOUT transientRetention override.
+    const oldAuditEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      occurredAt: isoAt(-6 * 366 * DAY_MS),
+    }));
+    const recentAuditEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      occurredAt: isoAt(-365 * DAY_MS),
+    }));
+    await executePostgresRaw(
+      db,
+      `INSERT INTO retention_audit_archive (
+        event_id, schema_version, workspace_id, project_id, event_type,
+        action, outcome, actor_user_id, actor_type, channel,
+        target_type, target_id, reason_code, payload_json, occurred_at
+      )
+      SELECT event_id, schema_version, workspace_id, project_id, event_type,
+        action, outcome, actor_user_id, actor_type, channel,
+        target_type, target_id, reason_code, payload_json, occurred_at
+      FROM outbox_events WHERE event_id IN ('${oldAuditEvt}', '${recentAuditEvt}')`,
+    );
+    await db.kysely.insertInto("worker_audit").values([
+      {
+        id: "wa_old",
+        occurred_at: isoAt(-6 * 366 * DAY_MS),
+        last_at: isoAt(-6 * 366 * DAY_MS),
+        attempts: 1,
+        worker_id: null,
+        duty_id: null,
+        owner_id: null,
+        run_id: "r1",
+        traceparent: null,
+        operation: "stop",
+        details_json: "{}",
+        workspace_id: workspaceId,
+      },
+      {
+        id: "wa_new",
+        occurred_at: isoAt(-365 * DAY_MS),
+        last_at: isoAt(-365 * DAY_MS),
+        attempts: 1,
+        worker_id: null,
+        duty_id: null,
+        owner_id: null,
+        run_id: "r2",
+        traceparent: null,
+        operation: "stop",
+        details_json: "{}",
+        workspace_id: workspaceId,
+      },
+    ] as never).execute();
+
+    // 2. business_event_data: independent 30d collection regardless of outbox delivery_status.
+    const snapPurgeEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      occurredAt: isoAt(-31 * DAY_MS),
+    }));
+    const snapAutoHeldEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      occurredAt: isoAt(-31 * DAY_MS),
+    }));
+    const snapWfHeldEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      occurredAt: isoAt(-31 * DAY_MS),
+    }));
+    const snapFreshEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      occurredAt: isoAt(-20 * DAY_MS),
+    }));
+    await db.kysely.insertInto("business_event_data").values([
+      { event_id: snapPurgeEvt, subject_id: null, snapshot_json: '{"k":"purge"}' },
+      { event_id: snapAutoHeldEvt, subject_id: null, snapshot_json: '{"k":"auto"}' },
+      { event_id: snapWfHeldEvt, subject_id: null, snapshot_json: '{"k":"wf"}' },
+      { event_id: snapFreshEvt, subject_id: null, snapshot_json: '{"k":"fresh"}' },
+    ]).execute();
+    await db.kysely.insertInto("automation_deliveries").values({
+      workspace_id: workspaceId,
+      project_id: projectId,
+      event_id: snapAutoHeldEvt,
+      rule_id: "rule_hold",
+      envelope_json: "{}",
+      lease_token: null,
+      lease_expires_at: null,
+      run_id: null,
+      reason: null,
+      created_at: isoAt(-31 * DAY_MS),
+    } as never).execute();
+    await db.kysely.insertInto("workflow_deliveries").values({
+      id: "wfd_hold",
+      workspace_id: workspaceId,
+      event_id: snapWfHeldEvt,
+      event_type: "approval.decision.committed",
+      payload_json: "{}",
+      attempt: 0,
+      lease_token: null,
+      lease_expires_at_ms: null,
+      confirmed_lease_token: null,
+      confirmed_receipt: null,
+      confirmed_at: null,
+      created_at: isoAt(-31 * DAY_MS),
+    }).execute();
+
+    // 3. workflow_deliveries: confirmed + closed purged; open operation.requested preserved.
+    const tskId = ids.next("tsk");
+    const tskRecId = ids.next("tsk");
+    await db.kysely.insertInto("tasks").values([
+      {
+        id: tskId,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        parent_task_id: null,
+        status_id: null,
+        title: "Op task",
+        description: "",
+        assignee_id: null,
+        created_by: uid,
+        due_on: null,
+        completed_at: null,
+        deleted_at: null,
+        position: 0,
+        created_at: isoAt(-60 * DAY_MS),
+        updated_at: isoAt(-60 * DAY_MS),
+      },
+      {
+        id: tskRecId,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        parent_task_id: null,
+        status_id: null,
+        title: "Rec task",
+        description: "",
+        assignee_id: null,
+        created_by: uid,
+        due_on: null,
+        completed_at: null,
+        deleted_at: null,
+        position: 1,
+        created_at: isoAt(-60 * DAY_MS),
+        updated_at: isoAt(-60 * DAY_MS),
+      },
+    ]).execute();
+    await db.kysely.insertInto("approval_operations").values([
+      {
+        id: "aop_open",
+        workspace_id: workspaceId,
+        task_id: tskId,
+        purpose: "due_date_change",
+        requester_user_id: uid,
+        previous_due_on: null,
+        requested_due_on: "2026-08-01",
+        reason: "",
+        subject_content_version: 1,
+        state: "open",
+        created_at: isoAt(-45 * DAY_MS),
+        updated_at: isoAt(-45 * DAY_MS),
+      },
+      {
+        id: "aop_closed",
+        workspace_id: workspaceId,
+        task_id: tskId,
+        purpose: "due_date_change",
+        requester_user_id: uid,
+        previous_due_on: null,
+        requested_due_on: "2026-08-02",
+        reason: "",
+        subject_content_version: 1,
+        state: "committed",
+        created_at: isoAt(-45 * DAY_MS),
+        updated_at: isoAt(-45 * DAY_MS),
+      },
+    ] as never).execute();
+    await db.kysely.insertInto("workflow_deliveries").values([
+      {
+        id: "wfd_purge_closed",
+        workspace_id: workspaceId,
+        event_id: "evt_wf_closed",
+        event_type: "operation.requested" as const,
+        payload_json: JSON.stringify({ operationId: "aop_closed" }),
+        attempt: 1,
+        lease_token: "lt1",
+        lease_expires_at_ms: null,
+        confirmed_lease_token: "lt1",
+        confirmed_receipt: "run:r_closed",
+        confirmed_at: isoAt(-31 * DAY_MS),
+        created_at: isoAt(-32 * DAY_MS),
+      },
+      {
+        id: "wfd_keep_open",
+        workspace_id: workspaceId,
+        event_id: "evt_wf_open",
+        event_type: "operation.requested" as const,
+        payload_json: JSON.stringify({ operationId: "aop_open" }),
+        attempt: 1,
+        lease_token: "lt2",
+        lease_expires_at_ms: null,
+        confirmed_lease_token: "lt2",
+        confirmed_receipt: "run:r_open",
+        confirmed_at: isoAt(-31 * DAY_MS),
+        created_at: isoAt(-32 * DAY_MS),
+      },
+      {
+        id: "wfd_purge_bad_json",
+        workspace_id: workspaceId,
+        event_id: "evt_wf_bad",
+        event_type: "operation.requested" as const,
+        payload_json: "{not-valid-json",
+        attempt: 1,
+        lease_token: "lt3",
+        lease_expires_at_ms: null,
+        confirmed_lease_token: "lt3",
+        confirmed_receipt: "run:r_bad",
+        confirmed_at: isoAt(-31 * DAY_MS),
+        created_at: isoAt(-32 * DAY_MS),
+      },
+      {
+        id: "wfd_purge_nul_json",
+        workspace_id: workspaceId,
+        event_id: "evt_wf_nul",
+        event_type: "operation.requested" as const,
+        payload_json: '{"operationId":"a\\u0000b"}',
+        attempt: 1,
+        lease_token: "lt4",
+        lease_expires_at_ms: null,
+        confirmed_lease_token: "lt4",
+        confirmed_receipt: "run:r_nul",
+        confirmed_at: isoAt(-31 * DAY_MS),
+        created_at: isoAt(-32 * DAY_MS),
+      },
+      {
+        id: "wfd_purge_huge_num",
+        workspace_id: workspaceId,
+        event_id: "evt_wf_huge",
+        event_type: "operation.requested" as const,
+        payload_json: '{"n":1e9999}',
+        attempt: 1,
+        lease_token: "lt5",
+        lease_expires_at_ms: null,
+        confirmed_lease_token: "lt5",
+        confirmed_receipt: "run:r_huge",
+        confirmed_at: isoAt(-31 * DAY_MS),
+        created_at: isoAt(-32 * DAY_MS),
+      },
+      {
+        id: "wfd_purge_decision",
+        workspace_id: workspaceId,
+        event_id: "evt_wf_dec",
+        event_type: "approval.decision.committed",
+        payload_json: "{}",
+        attempt: 1,
+        lease_token: "lt6",
+        lease_expires_at_ms: null,
+        confirmed_lease_token: "lt6",
+        confirmed_receipt: "run:r_dec",
+        confirmed_at: isoAt(-31 * DAY_MS),
+        created_at: isoAt(-32 * DAY_MS),
+      },
+    ]).execute();
+
+    // 4. task_recurrence_runs: detached old run purged, attached run preserved.
+    const recId = ids.next("rcr");
+    await db.kysely.insertInto("task_recurrences").values({
+      id: recId,
+      task_id: tskRecId,
+      workspace_id: workspaceId,
+      project_id: projectId,
+      frequency: "weekly",
+      interval: 1,
+      days_of_week_json: "[]",
+      day_of_month: null,
+      end_mode: "never",
+      end_date: null,
+      max_occurrences: null,
+      occurrences_created: 1,
+      enabled: 1,
+      last_triggered_at: isoAt(-40 * DAY_MS),
+      version: 1,
+      created_at: isoAt(-60 * DAY_MS),
+      updated_at: isoAt(-40 * DAY_MS),
+    }).execute();
+    await db.kysely.insertInto("task_recurrence_runs").values([
+      {
+        id: "rcr_keep_attached",
+        recurrence_id: recId,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        slot_key: `complete:${tskRecId}`,
+        source_task_id: tskRecId,
+        spawned_task_id: null,
+        created_at: isoAt(-40 * DAY_MS),
+      },
+      {
+        id: "rcr_purge_detached",
+        recurrence_id: recId,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        slot_key: `complete:${tskId}`,
+        source_task_id: tskId,
+        spawned_task_id: tskRecId,
+        created_at: isoAt(-40 * DAY_MS),
+      },
+    ]).execute();
+
+    // 5. github_webhook_deliveries: terminal aged purged, in-flight 'received' and recent kept.
+    const whId = ids.next("ghw");
+    await db.kysely.insertInto("project_github_webhooks").values({
+      id: whId,
+      workspace_id: workspaceId,
+      project_id: projectId,
+      repository_full_name: "org/repo",
+      secret_encrypted: "enc",
+      secret_hint: "1234",
+      enabled: 1,
+      pr_opened_status_id: null,
+      pr_merged_status_id: null,
+      issue_closed_status_id: null,
+      triage_new_issues: 0,
+      version: 1,
+      created_by: uid,
+      updated_by: uid,
+      created_at: isoAt(-60 * DAY_MS),
+      updated_at: isoAt(-60 * DAY_MS),
+    } as never).execute();
+    await db.kysely.insertInto("github_webhook_deliveries").values([
+      {
+        id: "gwd_purge",
+        webhook_id: whId,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        delivery_id: "d1",
+        event_name: "push",
+        action: "closed",
+        repository_full_name: "org/repo",
+        payload_sha256: "h1",
+        outcome: "processed",
+        matched_task_ids_json: JSON.stringify([tskId]),
+        transitioned_task_ids_json: "[]",
+        created_task_id: null,
+        summary: "sensitive webhook summary",
+        received_at: isoAt(-40 * DAY_MS),
+        processed_at: isoAt(-40 * DAY_MS),
+      },
+      {
+        id: "gwd_keep_received",
+        webhook_id: whId,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        delivery_id: "d2",
+        event_name: "push",
+        action: null,
+        repository_full_name: "org/repo",
+        payload_sha256: "h2",
+        outcome: "received",
+        matched_task_ids_json: "[]",
+        transitioned_task_ids_json: "[]",
+        created_task_id: null,
+        summary: null,
+        received_at: isoAt(-40 * DAY_MS),
+        processed_at: null,
+      },
+      {
+        id: "gwd_keep_recent",
+        webhook_id: whId,
+        workspace_id: workspaceId,
+        project_id: projectId,
+        delivery_id: "d3",
+        event_name: "push",
+        action: null,
+        repository_full_name: "org/repo",
+        payload_sha256: "h3",
+        outcome: "failed",
+        matched_task_ids_json: "[]",
+        transitioned_task_ids_json: "[]",
+        created_task_id: null,
+        summary: null,
+        received_at: isoAt(-5 * DAY_MS),
+        processed_at: isoAt(-5 * DAY_MS),
+      },
+    ]).execute();
+
+    // 6. Auth/OAuth/invitation/token tables + jwks preservation.
+    const oauthClientId = "oc_3b";
+    await db.kysely.insertInto("oauthClient").values({
+      id: oauthClientId,
+      clientId: oauthClientId,
+      disabled: null,
+      userId: authUserId,
+      createdAt: isoAt(-60 * DAY_MS),
+      name: "3B Client",
+      redirectUris: "[]",
+    } as never).execute();
+    await db.kysely.insertInto("jwks").values({
+      id: "jwks_old",
+      publicKey: "pub",
+      privateKey: "priv",
+      createdAt: isoAt(-365 * DAY_MS),
+      expiresAt: isoAt(-90 * DAY_MS),
+      alg: "RS256",
+      crv: null,
+    } as never).execute();
+    await db.kysely.insertInto("auth_session").values([
+      {
+        id: "sess_purge",
+        expiresAt: isoAt(-35 * DAY_MS),
+        token: "tok_sess_purge",
+        createdAt: isoAt(-60 * DAY_MS),
+        updatedAt: isoAt(-60 * DAY_MS),
+        ipAddress: null,
+        userAgent: null,
+        userId: authUserId,
+      },
+      {
+        id: "sess_keep_child",
+        expiresAt: isoAt(-35 * DAY_MS),
+        token: "tok_sess_keep",
+        createdAt: isoAt(-60 * DAY_MS),
+        updatedAt: isoAt(-60 * DAY_MS),
+        ipAddress: null,
+        userAgent: null,
+        userId: authUserId,
+      },
+    ] as never).execute();
+    await db.kysely.insertInto("auth_verification").values([
+      {
+        id: "ver_purge",
+        identifier: "a@b.test",
+        value: "v1",
+        expiresAt: targetDb === "sqlite" ? baseMs - 35 * DAY_MS : isoAt(-35 * DAY_MS),
+        createdAt: isoAt(-60 * DAY_MS),
+        updatedAt: isoAt(-60 * DAY_MS),
+      },
+      {
+        id: "ver_keep",
+        identifier: "c@d.test",
+        value: "v2",
+        expiresAt: isoAt(-5 * DAY_MS),
+        createdAt: isoAt(-10 * DAY_MS),
+        updatedAt: isoAt(-10 * DAY_MS),
+      },
+    ] as never).execute();
+    await db.kysely.insertInto("oauthRefreshToken").values([
+      {
+        id: "rt_purge",
+        token: "rt_tok_purge",
+        clientId: oauthClientId,
+        sessionId: "sess_purge",
+        userId: authUserId,
+        expiresAt: isoAt(-35 * DAY_MS),
+        createdAt: isoAt(-60 * DAY_MS),
+        revoked: null,
+        rotationReplayExpiresAt: null,
+        scopes: "[]",
+      },
+      {
+        id: "rt_keep_replay",
+        token: "rt_tok_replay",
+        clientId: oauthClientId,
+        sessionId: null,
+        userId: authUserId,
+        expiresAt: isoAt(-35 * DAY_MS),
+        createdAt: isoAt(-60 * DAY_MS),
+        revoked: null,
+        rotationReplayExpiresAt: isoAt(-5 * DAY_MS),
+        scopes: "[]",
+      },
+      {
+        id: "rt_keep_child",
+        token: "rt_tok_child",
+        clientId: oauthClientId,
+        sessionId: null,
+        userId: authUserId,
+        expiresAt: isoAt(-35 * DAY_MS),
+        createdAt: isoAt(-60 * DAY_MS),
+        revoked: null,
+        rotationReplayExpiresAt: null,
+        scopes: "[]",
+      },
+    ] as never).execute();
+    await db.kysely.insertInto("oauthAccessToken").values([
+      {
+        id: "at_purge",
+        token: "at_tok_purge",
+        clientId: oauthClientId,
+        sessionId: "sess_purge",
+        userId: authUserId,
+        refreshId: "rt_purge",
+        expiresAt: targetDb === "sqlite" ? Math.floor((baseMs - 35 * DAY_MS) / 1000) : isoAt(-35 * DAY_MS),
+        createdAt: isoAt(-60 * DAY_MS),
+        revoked: null,
+        scopes: "[]",
+      },
+      {
+        id: "at_keep_revoked_unexpired",
+        token: "at_tok_revoked",
+        clientId: oauthClientId,
+        sessionId: "sess_keep_child",
+        userId: authUserId,
+        refreshId: "rt_keep_child",
+        expiresAt: isoAt(+3600_000),
+        createdAt: isoAt(-60 * DAY_MS),
+        revoked: isoAt(-40 * DAY_MS),
+        scopes: "[]",
+      },
+    ] as never).execute();
+    await db.kysely.insertInto("oauthClientAssertion").values([
+      { id: "ca_purge", expiresAt: isoAt(-35 * DAY_MS) },
+      { id: "ca_keep", expiresAt: isoAt(-5 * DAY_MS) },
+    ] as never).execute();
+    await db.kysely.insertInto("password_reset_tokens").values([
+      {
+        id: "prt_purge",
+        user_id: uid,
+        workspace_id: workspaceId,
+        token_hash: "ph1",
+        issued_by: null,
+        expires_at: isoAt(-35 * DAY_MS),
+        used_at: null,
+        revoked_at: null,
+        created_at: isoAt(-60 * DAY_MS),
+      },
+      {
+        id: "prt_keep",
+        user_id: uid,
+        workspace_id: workspaceId,
+        token_hash: "ph2",
+        issued_by: null,
+        expires_at: isoAt(-5 * DAY_MS),
+        used_at: null,
+        revoked_at: null,
+        created_at: isoAt(-10 * DAY_MS),
+      },
+    ]).execute();
+    await db.kysely.insertInto("bootstrap_tokens").values([
+      {
+        id: "bt_purge",
+        token_hash: "bh1",
+        expires_at: isoAt(-35 * DAY_MS),
+        used_at: null,
+        used_by_user_id: null,
+        created_at: isoAt(-60 * DAY_MS),
+      },
+      {
+        id: "bt_keep",
+        token_hash: "bh2",
+        expires_at: isoAt(-5 * DAY_MS),
+        used_at: null,
+        used_by_user_id: null,
+        created_at: isoAt(-10 * DAY_MS),
+      },
+    ]).execute();
+    await db.kysely.insertInto("workspace_invitations").values([
+      {
+        id: "inv_purge",
+        workspace_id: workspaceId,
+        email: "old@example.test",
+        role: "member",
+        token_hash: "ih1",
+        invited_by: uid,
+        expires_at: isoAt(-35 * DAY_MS),
+        accepted_at: null,
+        accepted_by_user_id: null,
+        revoked_at: null,
+        created_at: isoAt(-60 * DAY_MS),
+      },
+      {
+        id: "inv_keep",
+        workspace_id: workspaceId,
+        email: "new@example.test",
+        role: "member",
+        token_hash: "ih2",
+        invited_by: uid,
+        expires_at: isoAt(-5 * DAY_MS),
+        accepted_at: null,
+        accepted_by_user_id: null,
+        revoked_at: null,
+        created_at: isoAt(-10 * DAY_MS),
+      },
+    ]).execute();
+    await db.kysely.insertInto("business_apps").values({
+      id: "bap_3b",
+      workspace_id: workspaceId,
+      display_name: "3B App",
+      origin: "https://app.example.test",
+      owner_id: uid,
+      status: "active",
+      operations_json: "[]",
+      project_ids_json: "[]",
+      version: 1,
+    } as never).execute();
+    await db.kysely.insertInto("business_app_credentials").values({
+      digest: "bac_3b",
+      app_id: "bap_3b",
+      valid_until: null,
+    } as never).execute();
+    await db.kysely.insertInto("business_app_tokens").values([
+      { digest: "bat_purge", credential_digest: "bac_3b", audience: "aud", expires_at: isoAt(-35 * DAY_MS) },
+      { digest: "bat_keep", credential_digest: "bac_3b", audience: "aud", expires_at: isoAt(-5 * DAY_MS) },
+    ]).execute();
+    await db.kysely.insertInto("ai_workers").values({
+      id: "wrk_3b",
+      workspace_id: workspaceId,
+      display_name: "3B Worker",
+      owner_id: uid,
+      backup_owner_id: null,
+      status: "active",
+      expires_at: isoAt(90 * DAY_MS),
+      generation: 1,
+      version: 1,
+    } as never).execute();
+    await db.kysely.insertInto("worker_duties").values({
+      id: "wdt_3b",
+      worker_id: "wrk_3b",
+      name: "Duty",
+      origins_json: "[]",
+    } as never).execute();
+    await db.kysely.insertInto("worker_credentials").values({
+      digest: "wcr_3b",
+      duty_id: "wdt_3b",
+      valid_until: null,
+    } as never).execute();
+    await db.kysely.insertInto("worker_tokens").values([
+      { digest: "wt_purge", credential_digest: "wcr_3b", audience: "aud", expires_at: isoAt(-35 * DAY_MS) },
+      { digest: "wt_keep", credential_digest: "wcr_3b", audience: "aud", expires_at: isoAt(-5 * DAY_MS) },
+    ]).execute();
+
+    // 7. Transient rows + immediate timeline_cursors.
+    await db.kysely.insertInto("timeline_cursors").values({
+      token: "cur_expired_day0",
+      workspace_id: workspaceId,
+      task_id: tskId,
+      viewer_user_id: uid,
+      view_id: "v1",
+      access_version: "1",
+      filter_json: "{}",
+      upper_sort_key: "u1",
+      last_sort_key: "l1",
+      expires_at: isoAt(-1_000),
+      created_at: isoAt(-2 * DAY_MS),
+    } as never).execute();
+    await db.kysely.insertInto("inbox_items").values({
+      id: "inb_grace_test",
+      workspace_id: workspaceId,
+      recipient_user_id: uid,
+      kind: "mention",
+      actor_user_id: null,
+      project_id: null,
+      task_id: null,
+      comment_id: null,
+      approval_id: null,
+      message_id: null,
+      reply_id: null,
+      title: "grace",
+      body_preview: "",
+      read_at: isoAt(-40 * DAY_MS),
+      archived_at: null,
+      dedupe_key: null,
+      created_at: isoAt(-40 * DAY_MS),
+    }).execute();
+    await db.kysely.insertInto("user_recent_items").values({
+      user_id: uid,
+      workspace_id: workspaceId,
+      target_type: "project",
+      target_id: projectId,
+      last_opened_at: isoAt(-40 * DAY_MS),
+    }).execute();
+
+    // 8. AI execution logs: expired lease + null lease (>1h) + active unexpired lease.
+    await db.kysely.insertInto("ai_execution_logs").values([
+      {
+        id: "ail_expired_old",
+        workspace_id: workspaceId,
+        project_id: projectId,
+        actor_user_id: uid,
+        purpose: "task_summary",
+        model: "m",
+        target_type: "project",
+        target_id: projectId,
+        outcome: "in_progress",
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        estimated_cost_micros: 0,
+        result_note_id: null,
+        result_proposal_id: null,
+        error_code: null,
+        lease_expires_at: isoAt(-46 * DAY_MS),
+        created_at: isoAt(-47 * DAY_MS),
+      },
+      {
+        id: "ail_null_stale",
+        workspace_id: workspaceId,
+        project_id: projectId,
+        actor_user_id: uid,
+        purpose: "task_summary",
+        model: "m",
+        target_type: "project",
+        target_id: projectId,
+        outcome: "in_progress",
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        estimated_cost_micros: 0,
+        result_note_id: null,
+        result_proposal_id: null,
+        error_code: null,
+        lease_expires_at: null,
+        created_at: isoAt(-2 * 3_600_000),
+      },
+      {
+        id: "ail_active_old",
+        workspace_id: workspaceId,
+        project_id: projectId,
+        actor_user_id: uid,
+        purpose: "task_summary",
+        model: "m",
+        target_type: "project",
+        target_id: projectId,
+        outcome: "in_progress",
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        estimated_cost_micros: 0,
+        result_note_id: null,
+        result_proposal_id: null,
+        error_code: null,
+        lease_expires_at: isoAt(+3_600_000),
+        created_at: isoAt(-50 * DAY_MS),
+      },
+    ] as never).execute();
+
+    const prodWorker = createProodWorker({
+      uow: db.uow,
+      clock,
+      workerId: "prod-3b-worker",
+      onError: () => {},
+    });
+    const run0 = await prodWorker.runRetentionOnce();
+    expect(run0.retentionAuditArchivePurged).toBe(1);
+    expect(run0.workerAuditPurged).toBe(1);
+    expect(run0.businessSnapshotsPurged).toBe(1);
+    expect(run0.workflowDeliveriesPurged).toBe(4);
+    expect(run0.taskRecurrenceRunsPurged).toBe(1);
+    expect(run0.githubWebhookDeliveriesPurged).toBe(1);
+    expect(run0.timelineCursorsPurged).toBe(1);
+    expect(run0.inboxItemsPurged).toBe(0);
+    expect(run0.userRecentItemsPurged).toBe(0);
+    expect(run0.aiExecutionLogsPurged).toBe(1);
+    expect(run0.expiredAuth).toEqual({
+      authSessionsPurged: 1,
+      authVerificationsPurged: 1,
+      oauthAccessTokensPurged: 1,
+      oauthRefreshTokensPurged: 1,
+      oauthClientAssertionsPurged: 1,
+      passwordResetTokensPurged: 1,
+      bootstrapTokensPurged: 1,
+      workspaceInvitationsPurged: 1,
+      businessAppTokensPurged: 1,
+      workerTokensPurged: 1,
+    });
+
+    // Verify protected rows survived day 0.
+    expect((await db.kysely.selectFrom("business_event_data").select("event_id").execute()).map((r) => r.event_id).sort())
+      .toEqual([snapAutoHeldEvt, snapFreshEvt, snapWfHeldEvt].sort());
+    expect((await db.kysely.selectFrom("workflow_deliveries").select("id").execute()).map((r) => r.id).sort())
+      .toEqual(["wfd_hold", "wfd_keep_open", "wfd_purge_closed"]);
+    expect(await db.uow.run((r) => r.workflowDeliveries.findConfirmedRunPayload(workspaceId, "evt_wf_closed", "r_closed")))
+      .toBe(JSON.stringify({ operationId: "aop_closed" }));
+    expect((await db.kysely.selectFrom("task_recurrence_runs").select("id").execute()).map((r) => r.id))
+      .toEqual(["rcr_keep_attached"]);
+    // GitHub webhook delivery is scrubbed in place while keeping replay dedupe identity.
+    const gwdRows = await db.kysely.selectFrom("github_webhook_deliveries").selectAll().execute();
+    expect(gwdRows.map((r) => r.id).sort()).toEqual(["gwd_keep_received", "gwd_keep_recent", "gwd_purge"]);
+    const scrubbedGwd = gwdRows.find((r) => r.id === "gwd_purge")!;
+    expect(scrubbedGwd.delivery_id).toBe("d1");
+    expect(scrubbedGwd.payload_sha256).toBe("h1");
+    expect(scrubbedGwd.outcome).toBe("processed");
+    expect(scrubbedGwd.summary).toBeNull();
+    expect(scrubbedGwd.action).toBeNull();
+    expect(scrubbedGwd.repository_full_name).toBeNull();
+    expect(scrubbedGwd.matched_task_ids_json).toBe("[]");
+    const replayAttempt = await db.uow.run((r) => r.devFlow.tryInsertDelivery({
+      id: ids.next("ghd"),
+      webhookId: whId,
+      workspaceId,
+      projectId,
+      deliveryId: "d1",
+      eventName: "push",
+      action: "closed",
+      repositoryFullName: "org/repo",
+      payloadSha256: "h1",
+      outcome: "received",
+      matchedTaskIds: [],
+      transitionedTaskIds: [],
+      createdTaskId: null,
+      summary: null,
+      receivedAt: isoAt(0),
+      processedAt: null,
+    }));
+    expect(replayAttempt).toBeNull();
+    expect(await db.uow.run((r) => r.ai!.countActiveInFlight(workspaceId, isoAt(0)))).toBe(1);
+    expect(await countAll(db, "jwks")).toBe(1);
+    expect((await db.kysely.selectFrom("oauthAccessToken").select("id").execute()).map((r) => r.id))
+      .toEqual(["at_keep_revoked_unexpired"]);
+    expect((await db.kysely.selectFrom("oauthRefreshToken").select("id").execute()).map((r) => r.id).sort())
+      .toEqual(["rt_keep_child", "rt_keep_replay"]);
+    expect((await db.kysely.selectFrom("auth_session").select("id").execute()).map((r) => r.id))
+      .toEqual(["sess_keep_child"]);
+    expect((await db.kysely.selectFrom("ai_execution_logs").select("id").execute()).map((r) => r.id).sort())
+      .toEqual(["ail_active_old", "ail_null_stale"]);
+    expect(await countAll(db, "outbox_events")).toBe(6);
+
+    const m0 = await prodWorker.getMetrics();
+    expect(m0.retention.reservedPolicyFields).toEqual([]);
+    expect(m0.retention.progress?.transientIntroducedAt).toBe(isoAt(0));
+    expect(m0.retention.progress?.counts.stuckAiExecutions).toBe(1);
+    expect(m0.ai?.expiredInFlight).toBe(1);
+    expect(m0.ai?.inFlight).toBe(1);
+    expect(m0.ai?.oldestExpiredInFlightAt).toBe(isoAt(-2 * 3_600_000));
+    expect(m0.retention.cleanupOverdue).toBe(false);
+
+    // Durable introduction grace MUST NOT advance on subsequent runs.
+    clock.advanceMs(29 * DAY_MS);
+    const run29 = await prodWorker.runRetentionOnce();
+    expect(run29.inboxItemsPurged).toBe(0);
+    expect(run29.userRecentItemsPurged).toBe(0);
+    expect((await prodWorker.getMetrics()).retention.progress?.transientIntroducedAt).toBe(isoAt(0));
+
+    // Day 30: transient rows are automatically collected without transientRetention override.
+    clock.advanceMs(DAY_MS);
+    const run30 = await prodWorker.runRetentionOnce();
+    expect(run30.inboxItemsPurged).toBe(1);
+    expect(run30.userRecentItemsPurged).toBe(1);
+
+    // Day 31+: cleanupOverdue fires when overdueTransient remains in preview.
+    await db.kysely.insertInto("inbox_items").values({
+      id: "inb_overdue_31",
+      workspace_id: workspaceId,
+      recipient_user_id: uid,
+      kind: "mention",
+      actor_user_id: null,
+      project_id: null,
+      task_id: null,
+      comment_id: null,
+      approval_id: null,
+      message_id: null,
+      reply_id: null,
+      title: "overdue",
+      body_preview: "",
+      read_at: isoAt(-40 * DAY_MS),
+      archived_at: null,
+      dedupe_key: null,
+      created_at: isoAt(-40 * DAY_MS),
+    }).execute();
+    clock.advanceMs(DAY_MS);
+    await db.uow.run((r) => r.retention!.checkpoint(retentionCutoffs(clock.now())));
+    expect((await prodWorker.getMetrics()).retention.cleanupOverdue).toBe(true);
+
+    await db.close();
+    if (targetDb === "sqlite" && isolated.sqliteFilePath) {
+      const native = openSqliteConnection(isolated.sqliteFilePath);
+      try {
+        expect(native.pragma("foreign_key_check")).toEqual([]);
+      } finally {
+        native.close();
+      }
+    }
+  });
+
+  it("enforces round-1 safety regressions for snapshots, grace rollback, auth timestamps, and token cascades (#205 3-B)", async () => {
+    const isolated = await createIsolatedDb();
+    const db = isolated.openClient();
+    await db.migrate();
+    const ids = createSystemIdGenerator();
+    const workspaceId = await seedWorkspace(db, ids, { slug: "stage-3b-reg" });
+    const projectId = await seedProject(db, ids, workspaceId, "Stage 3-B Reg");
+    const uid = ids.next("usr");
+    const authUserId = `au_${uid}`;
+    const baseIso = "2026-08-01T12:00:00.000Z";
+    const baseMs = Date.parse(baseIso);
+    const isoAt = (offsetMs: number) => new Date(baseMs + offsetMs).toISOString();
+    const clock = createTestClock(baseIso);
+
+    await db.kysely.insertInto("users").values({
+      id: uid,
+      display_name: "Reg User",
+      email: "reg3b@example.test",
+      disabled_at: null,
+      tokens_valid_after: null,
+      created_at: isoAt(-120 * DAY_MS),
+      updated_at: isoAt(-120 * DAY_MS),
+    }).execute();
+    await db.kysely.insertInto("auth_user").values({
+      id: authUserId,
+      name: "Reg",
+      email: "reg3b@example.test",
+      emailVerified: targetDb === "postgres" ? true : 1,
+      image: null,
+      createdAt: isoAt(-120 * DAY_MS),
+      updatedAt: isoAt(-120 * DAY_MS),
+    } as never).execute();
+
+    // Reg #1 & #4: Delivered >30d outbox MUST NOT cascade-delete snapshots held by
+    // uncertain automation delivery, unconfirmed workflow delivery, or longer businessSnapshotsDays.
+    const heldUncertain = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      occurredAt: isoAt(-40 * DAY_MS),
+    }));
+    const heldLongSnap = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      occurredAt: isoAt(-40 * DAY_MS),
+    }));
+    await db.kysely.updateTable("outbox_events")
+      .set({ delivery_status: "delivered", delivered_at: isoAt(-35 * DAY_MS) })
+      .where("event_id", "in", [heldUncertain, heldLongSnap])
+      .execute();
+    await db.kysely.insertInto("business_event_data").values([
+      { event_id: heldUncertain, subject_id: null, snapshot_json: '{"k":"uncertain"}' },
+      { event_id: heldLongSnap, subject_id: null, snapshot_json: '{"k":"long"}' },
+    ]).execute();
+    await db.kysely.insertInto("automation_deliveries").values({
+      workspace_id: workspaceId,
+      project_id: projectId,
+      event_id: heldUncertain,
+      rule_id: "rule_unc",
+      envelope_json: "{}",
+      lease_token: null,
+      lease_expires_at: null,
+      run_id: null,
+      reason: "dispatch_unknown:limit",
+      dispatch_uncertain: 1,
+      created_at: isoAt(-40 * DAY_MS),
+    } as never).execute();
+
+    // Reg #5: Open approval operation protects business event snapshot past 30d.
+    const tskOp = ids.next("tsk");
+    await db.kysely.insertInto("tasks").values({
+      id: tskOp,
+      workspace_id: workspaceId,
+      project_id: projectId,
+      parent_task_id: null,
+      status_id: null,
+      title: "Approval Op Task",
+      description: "",
+      assignee_id: null,
+      created_by: uid,
+      due_on: null,
+      completed_at: null,
+      deleted_at: null,
+      position: 0,
+      created_at: isoAt(-60 * DAY_MS),
+      updated_at: isoAt(-60 * DAY_MS),
+    }).execute();
+    await db.kysely.insertInto("approval_operations").values({
+      id: "aop_reg_open",
+      workspace_id: workspaceId,
+      task_id: tskOp,
+      purpose: "due_date_change",
+      requester_user_id: uid,
+      previous_due_on: null,
+      requested_due_on: "2026-09-01",
+      reason: "",
+      subject_content_version: 1,
+      state: "open",
+      created_at: isoAt(-45 * DAY_MS),
+      updated_at: isoAt(-45 * DAY_MS),
+    } as never).execute();
+    const openBizEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      eventType: "task.dueDateChanged",
+      occurredAt: isoAt(-40 * DAY_MS),
+    }));
+    await db.kysely.insertInto("business_event_data").values({
+      event_id: openBizEvt,
+      subject_id: null,
+      snapshot_json: JSON.stringify({
+        operationId: "aop_reg_open",
+        resourceType: "task",
+        resourceId: tskOp,
+        recordVersion: 1,
+        causationId: "c1",
+        correlationId: "r1",
+      }),
+    }).execute();
+
+    const longPolicyPurge = createRetentionPurgeUseCase({
+      uow: db.uow,
+      clock,
+      windows: {
+        outboxDeliveredMs: 30 * DAY_MS,
+        businessSnapshotsMs: 90 * DAY_MS,
+      },
+    });
+    const longRes = await longPolicyPurge.purge({ nowIso: baseIso });
+    expect(longRes.businessSnapshotsPurged).toBe(0);
+    expect(longRes.outboxDeliveredPurged).toBe(0);
+    expect(await countAll(db, "business_event_data")).toBe(3);
+
+    const shortPolicyPurge = createRetentionPurgeUseCase({
+      uow: db.uow,
+      clock,
+      windows: {
+        outboxDeliveredMs: 30 * DAY_MS,
+        businessSnapshotsMs: 30 * DAY_MS,
+      },
+    });
+    const shortRes = await shortPolicyPurge.purge({ nowIso: baseIso });
+    expect(shortRes.businessSnapshotsPurged).toBe(1);
+    expect(shortRes.outboxDeliveredPurged).toBe(1);
+    expect((await db.kysely.selectFrom("business_event_data").select("event_id").execute()).map((r) => r.event_id).sort())
+      .toEqual([heldUncertain, openBizEvt].sort());
+
+    await db.kysely.updateTable("approval_operations")
+      .set({ state: "committed" })
+      .where("id", "=", "aop_reg_open")
+      .execute();
+    const afterCommitRes = await shortPolicyPurge.purge({ nowIso: baseIso });
+    expect(afterCommitRes.businessSnapshotsPurged).toBe(1);
+
+    // Reg #3: Clock rollback during v89->v90 upgrade keeps max(last_success, now) as grace start.
+    await db.kysely.deleteFrom("retention_progress").execute();
+    await db.kysely.insertInto("retention_progress").values({
+      singleton: 1,
+      last_success: "2026-08-01T12:00:00.000Z",
+      last_preview: "2026-08-01T12:00:00.000Z",
+      counts_json: "{}",
+      transient_introduced_at: null,
+    }).execute();
+    await db.uow.run((r) =>
+      r.retention!.checkpoint(retentionCutoffs(new Date("2026-07-01T12:00:00.000Z"))),
+    );
+    const afterRollback = await db.uow.run((r) => r.retention!.progress());
+    expect(afterRollback?.transientIntroducedAt).toBe("2026-08-01T12:00:00.000Z");
+
+    // Reg #7: Prood TEXT timestamp normalization + reject future expiredAuthBefore.
+    await expect(
+      db.uow.run((r) =>
+        r.retention!.collectExpiredAuth!(isoAt(60_000), 10, baseIso),
+      ),
+    ).rejects.toThrow(RangeError);
+    await db.kysely.insertInto("workspace_invitations").values([
+      {
+        id: "inv_same_day_future",
+        workspace_id: workspaceId,
+        email: "sameday@example.test",
+        role: "member",
+        token_hash: "ih_sd",
+        invited_by: uid,
+        expires_at: "2026-06-01 23:59:59",
+        accepted_at: null,
+        accepted_by_user_id: null,
+        revoked_at: null,
+        created_at: "2026-05-01T00:00:00.000Z",
+      },
+      {
+        id: "inv_malformed",
+        workspace_id: workspaceId,
+        email: "bad@example.test",
+        role: "member",
+        token_hash: "ih_bad",
+        invited_by: uid,
+        expires_at: "!invalid",
+        accepted_at: null,
+        accepted_by_user_id: null,
+        revoked_at: null,
+        created_at: "2026-05-01T00:00:00.000Z",
+      },
+      {
+        id: "inv_accepted_old",
+        workspace_id: workspaceId,
+        email: "acc@example.test",
+        role: "member",
+        token_hash: "ih_acc",
+        invited_by: uid,
+        expires_at: "2026-09-01T00:00:00.000Z",
+        accepted_at: "2026-05-01T00:00:00.000Z",
+        accepted_by_user_id: uid,
+        revoked_at: null,
+        created_at: "2026-04-01T00:00:00.000Z",
+      },
+    ]).execute();
+    const authRes = await db.uow.run((r) =>
+      r.retention!.collectExpiredAuth!("2026-06-01T12:00:00.000Z", 10, baseIso),
+    );
+    expect(authRes.workspaceInvitationsPurged).toBe(1);
+    expect((await db.kysely.selectFrom("workspace_invitations").select("id").execute()).map((r) => r.id).sort())
+      .toEqual(["inv_malformed", "inv_same_day_future"]);
+
+    // Reg #8: Refresh token with remaining expired children MUST NOT cascade-delete past batch limit.
+    await db.kysely.insertInto("oauthClient").values({
+      id: "oc_reg8",
+      clientId: "oc_reg8",
+      disabled: null,
+      userId: authUserId,
+      createdAt: isoAt(-60 * DAY_MS),
+      name: "Reg8 Client",
+      redirectUris: "[]",
+    } as never).execute();
+    await db.kysely.insertInto("oauthRefreshToken").values({
+      id: "rt_reg8",
+      token: "rt_reg8_tok",
+      clientId: "oc_reg8",
+      sessionId: null,
+      userId: authUserId,
+      expiresAt: isoAt(-40 * DAY_MS),
+      createdAt: isoAt(-60 * DAY_MS),
+      revoked: null,
+      rotationReplayExpiresAt: null,
+      scopes: "[]",
+    } as never).execute();
+    await db.kysely.insertInto("oauthAccessToken").values([
+      {
+        id: "at_reg8_1",
+        token: "at_reg8_t1",
+        clientId: "oc_reg8",
+        sessionId: null,
+        userId: authUserId,
+        refreshId: "rt_reg8",
+        expiresAt: isoAt(-40 * DAY_MS),
+        createdAt: isoAt(-60 * DAY_MS),
+        revoked: null,
+        scopes: "[]",
+      },
+      {
+        id: "at_reg8_2",
+        token: "at_reg8_t2",
+        clientId: "oc_reg8",
+        sessionId: null,
+        userId: authUserId,
+        refreshId: "rt_reg8",
+        expiresAt: isoAt(-39 * DAY_MS),
+        createdAt: isoAt(-60 * DAY_MS),
+        revoked: null,
+        scopes: "[]",
+      },
+      {
+        id: "at_reg8_3",
+        token: "at_reg8_t3",
+        clientId: "oc_reg8",
+        sessionId: null,
+        userId: authUserId,
+        refreshId: "rt_reg8",
+        expiresAt: isoAt(-38 * DAY_MS),
+        createdAt: isoAt(-60 * DAY_MS),
+        revoked: null,
+        scopes: "[]",
+      },
+    ] as never).execute();
+    const step1 = await db.uow.run((r) =>
+      r.retention!.collectExpiredAuth!(isoAt(-30 * DAY_MS), 1, baseIso),
+    );
+    expect(step1.oauthAccessTokensPurged).toBe(1);
+    expect(step1.oauthRefreshTokensPurged).toBe(0);
+    expect(await countAll(db, "oauthAccessToken")).toBe(2);
+    expect(await countAll(db, "oauthRefreshToken")).toBe(1);
+
+    // Round 2 P2-1: 500 protected rows before 1 eligible row must NOT starve collection.
+    const wfProtectedRows = Array.from({ length: 500 }, (_, idx) => ({
+      id: `wfd_prot_${String(idx).padStart(3, "0")}`,
+      workspace_id: workspaceId,
+      event_id: `evt_prot_${idx}`,
+      event_type: "operation.requested" as const,
+      payload_json: JSON.stringify({ operationId: "aop_reg_open" }),
+      attempt: 1,
+      lease_token: "ltp",
+      lease_expires_at_ms: null,
+      confirmed_lease_token: "ltp",
+      confirmed_receipt: `run:rp_${idx}`,
+      confirmed_at: isoAt(-45 * DAY_MS),
+      created_at: isoAt(-46 * DAY_MS),
+    }));
+    for (let i = 0; i < wfProtectedRows.length; i += 100) {
+      await db.kysely.insertInto("workflow_deliveries")
+        .values(wfProtectedRows.slice(i, i + 100)).execute();
+    }
+    await db.kysely.insertInto("workflow_deliveries").values({
+      id: "wfd_orphan_after_500",
+      workspace_id: workspaceId,
+      event_id: "evt_orphan_after_500",
+      event_type: "operation.requested" as const,
+      payload_json: JSON.stringify({ operationId: "aop_missing" }),
+      attempt: 1,
+      lease_token: "lto",
+      lease_expires_at_ms: null,
+      confirmed_lease_token: "lto",
+      confirmed_receipt: "run:ro",
+      confirmed_at: isoAt(-40 * DAY_MS),
+      created_at: isoAt(-41 * DAY_MS),
+    }).execute();
+    // Re-open operation so it protects all 500 rows.
+    await db.kysely.updateTable("approval_operations")
+      .set({ state: "open" })
+      .where("id", "=", "aop_reg_open")
+      .execute();
+    const wfUnstarved = await db.uow.run((r) =>
+      r.workflowDeliveries.purgeConfirmedBefore!(isoAt(-30 * DAY_MS), 500),
+    );
+    expect(wfUnstarved).toBe(1);
+
+    // Round 2 P2-2: Explicit windows: { businessSnapshotsMs: undefined } keeps default cascade guard.
+    const undefSnapEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      eventType: "task.dueDateChanged",
+      occurredAt: isoAt(-40 * DAY_MS),
+    }));
+    await db.kysely.updateTable("outbox_events")
+      .set({ delivery_status: "delivered", delivered_at: isoAt(-35 * DAY_MS) })
+      .where("event_id", "=", undefSnapEvt)
+      .execute();
+    await db.kysely.insertInto("business_event_data").values({
+      event_id: undefSnapEvt,
+      subject_id: null,
+      snapshot_json: JSON.stringify({ operationId: "aop_reg_open" }),
+    }).execute();
+    // Round 2 P2-6: Escaped NUL in snapshot operationId (top-level and nested decision) never crashes PG.
+    const nulSnapTop = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      eventType: "task.dueDateChanged",
+      occurredAt: isoAt(-40 * DAY_MS),
+    }));
+    const nulSnapNested = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      eventType: "approval.decision.committed",
+      occurredAt: isoAt(-40 * DAY_MS),
+    }));
+    await db.kysely.insertInto("business_event_data").values([
+      { event_id: nulSnapTop, subject_id: null, snapshot_json: '{"operationId":"a\\u0000b"}' },
+      { event_id: nulSnapNested, subject_id: null, snapshot_json: '{"decision":{"operationId":"c\\u0000d"}}' },
+    ]).execute();
+    const undefWinPurge = createRetentionPurgeUseCase({
+      uow: db.uow,
+      clock,
+      windows: {
+        outboxDeliveredMs: 30 * DAY_MS,
+        businessSnapshotsMs: undefined,
+      },
+    });
+    const undefRes = await undefWinPurge.purge({ nowIso: baseIso });
+    expect(undefRes.businessSnapshotsPurged).toBeGreaterThanOrEqual(2);
+    expect(
+      (await db.kysely.selectFrom("business_event_data").select("event_id").where("event_id", "=", undefSnapEvt).execute()),
+    ).toHaveLength(1);
+    expect(
+      (await db.kysely.selectFrom("outbox_events").select("event_id").where("event_id", "=", undefSnapEvt).execute()),
+    ).toHaveLength(1);
+
+    // Round 2 P2-3 & P2-4 & P2-5: Strict timestamp parsing (SQLite + PG parity) and omitted nowIso guard.
+    await expect(
+      db.uow.run((r) => r.retention!.collectExpiredAuth!("2091-01-01T00:00:00.000Z", 10)),
+    ).rejects.toThrow(RangeError);
+    await db.kysely.insertInto("bootstrap_tokens").values([
+      { id: "bt_bad_julian", token_hash: "bh_j", expires_at: "1234", used_at: null, used_by_user_id: null, created_at: baseIso },
+      { id: "bt_bad_time", token_hash: "bh_t", expires_at: "12:00:00", used_at: null, used_by_user_id: null, created_at: baseIso },
+      { id: "bt_bad_date", token_hash: "bh_d", expires_at: "2025-12-01", used_at: null, used_by_user_id: null, created_at: baseIso },
+      { id: "bt_bad_leap", token_hash: "bh_l", expires_at: "2026-02-29T00:00:00Z", used_at: null, used_by_user_id: null, created_at: baseIso },
+      { id: "bt_bad_yr0", token_hash: "bh_y", expires_at: "0000-01-01T00:00:00Z", used_at: null, used_by_user_id: null, created_at: baseIso },
+      { id: "bt_bad_tz", token_hash: "bh_z", expires_at: "2026-01-01T00:00:00+16:00", used_at: null, used_by_user_id: null, created_at: baseIso },
+      { id: "bt_valid_exp", token_hash: "bh_ok", expires_at: "2026-01-01T00:00:00Z", used_at: null, used_by_user_id: null, created_at: baseIso },
+    ]).execute();
+    const btRes = await db.uow.run((r) =>
+      r.retention!.collectExpiredAuth!(isoAt(-30 * DAY_MS), 10, baseIso),
+    );
+    expect(btRes.bootstrapTokensPurged).toBe(1);
+    expect((await db.kysely.selectFrom("bootstrap_tokens").select("id").execute()).map((r) => r.id).sort())
+      .toEqual(["bt_bad_date", "bt_bad_julian", "bt_bad_leap", "bt_bad_time", "bt_bad_tz", "bt_bad_yr0"]);
+
+    // Round 2 P3-1: Explicit AI cutoff must NOT delete an active <1h null-lease in_progress row.
+    await db.kysely.insertInto("ai_execution_logs").values({
+      id: "ail_recent_null",
+      workspace_id: workspaceId,
+      project_id: projectId,
+      actor_user_id: uid,
+      purpose: "task_summary",
+      model: "m",
+      target_type: "project",
+      target_id: projectId,
+      outcome: "in_progress",
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      total_tokens: 0,
+      estimated_cost_micros: 0,
+      result_note_id: null,
+      result_proposal_id: null,
+      error_code: null,
+      lease_expires_at: null,
+      created_at: isoAt(-10 * 60_000),
+    } as never).execute();
+    expect(await db.uow.run((r) => r.ai!.countActiveInFlight(workspaceId, baseIso))).toBe(1);
+    const aiPurgeNow = await shortPolicyPurge.purge({
+      nowIso: baseIso,
+      aiExecutionLogsBefore: baseIso,
+    });
+    expect(aiPurgeNow.aiExecutionLogsPurged).toBe(0);
+    expect(
+      await db.kysely.selectFrom("ai_execution_logs").select("id").where("id", "=", "ail_recent_null").execute(),
+    ).toHaveLength(1);
+
+    // Round 3 P2-2 & Round 4 P2-1: Open approval request and reassignment events keep snapshots.
+    await db.kysely.insertInto("task_approvals").values({
+      id: "apr_reg_open",
+      workspace_id: workspaceId,
+      task_id: tskOp,
+      requested_by: uid,
+      approver_user_id: uid,
+      status: "pending",
+      request_note: "",
+      decision_note: "",
+      decided_by: null,
+      decided_at: null,
+      version: 1,
+      operation_id: "aop_reg_open",
+      created_at: isoAt(-45 * DAY_MS),
+      updated_at: isoAt(-45 * DAY_MS),
+    } as never).execute();
+    const reqDueEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      eventType: "dueChange.requested",
+      occurredAt: isoAt(-40 * DAY_MS),
+    }));
+    const reqCsEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      eventType: "changeSet.requested",
+      occurredAt: isoAt(-40 * DAY_MS),
+    }));
+    const reassignedEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      eventType: "approval.reassigned",
+      occurredAt: isoAt(-40 * DAY_MS),
+    }));
+    await db.kysely.insertInto("business_event_data").values([
+      { event_id: reqDueEvt, subject_id: null, snapshot_json: JSON.stringify({ operationId: "aop_reg_open" }) },
+      { event_id: reqCsEvt, subject_id: null, snapshot_json: JSON.stringify({ operationId: "aop_reg_open" }) },
+      {
+        event_id: reassignedEvt,
+        subject_id: null,
+        snapshot_json: JSON.stringify({
+          reassignmentId: "ras_reg_1",
+          requestId: "apr_reg_open",
+          from: uid,
+          to: uid,
+          actor: uid,
+          reason: "coverage",
+          at: baseMs - 40 * DAY_MS,
+        }),
+      },
+    ]).execute();
+    expect(await db.uow.run((r) => r.outbox.purgeBusinessSnapshotsBefore!(isoAt(-30 * DAY_MS), 500))).toBe(0);
+    expect(
+      (await db.kysely.selectFrom("business_event_data").select("event_id")
+        .where("event_id", "in", [reqDueEvt, reqCsEvt, reassignedEvt]).execute()).map((r) => r.event_id).sort(),
+    ).toEqual([reassignedEvt, reqCsEvt, reqDueEvt].sort());
+
+    // Round 5 P2-1: Chronological mixed-category selection prevents full ordinary
+    // batches from starving older eligible approval snapshots and workflow deliveries.
+    await db.kysely.insertInto("approval_operations").values({
+      id: "aop_reg_closed",
+      workspace_id: workspaceId,
+      task_id: tskOp,
+      purpose: "due_date_change",
+      requester_user_id: uid,
+      previous_due_on: null,
+      requested_due_on: "2026-09-02",
+      reason: "",
+      subject_content_version: 1,
+      state: "committed",
+      created_at: isoAt(-50 * DAY_MS),
+      updated_at: isoAt(-45 * DAY_MS),
+    } as never).execute();
+    await db.kysely.insertInto("task_approvals").values({
+      id: "apr_reg_closed",
+      workspace_id: workspaceId,
+      task_id: tskOp,
+      requested_by: uid,
+      approver_user_id: uid,
+      status: "approved",
+      request_note: "",
+      decision_note: "",
+      decided_by: uid,
+      decided_at: isoAt(-45 * DAY_MS),
+      version: 1,
+      operation_id: "aop_reg_closed",
+      created_at: isoAt(-50 * DAY_MS),
+      updated_at: isoAt(-45 * DAY_MS),
+    } as never).execute();
+    const olderReassignedEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      eventType: "approval.reassigned",
+      occurredAt: isoAt(-45 * DAY_MS),
+    }));
+    const newerOrdinaryEvt = await db.uow.run((r) => appendOutboxEvent(r, ids, {
+      workspaceId,
+      projectId,
+      occurredAt: isoAt(-35 * DAY_MS),
+    }));
+    await db.kysely.insertInto("business_event_data").values([
+      {
+        event_id: olderReassignedEvt,
+        subject_id: null,
+        snapshot_json: JSON.stringify({
+          reassignmentId: "ras_reg_closed",
+          requestId: "apr_reg_closed",
+          from: uid,
+          to: uid,
+          actor: uid,
+          reason: "done",
+          at: baseMs - 45 * DAY_MS,
+        }),
+      },
+      { event_id: newerOrdinaryEvt, subject_id: null, snapshot_json: '{"k":"newer-ordinary"}' },
+    ]).execute();
+    expect(await db.uow.run((r) => r.outbox.purgeBusinessSnapshotsBefore!(isoAt(-30 * DAY_MS), 1))).toBe(1);
+    expect(
+      (await db.kysely.selectFrom("business_event_data").select("event_id")
+        .where("event_id", "in", [olderReassignedEvt, newerOrdinaryEvt]).execute()).map((r) => r.event_id),
+    ).toEqual([newerOrdinaryEvt]);
+
+    await db.kysely.insertInto("workflow_deliveries").values([
+      {
+        id: "wfd_old_orphan",
+        workspace_id: workspaceId,
+        event_id: "evt_old_orphan",
+        event_type: "operation.requested" as const,
+        payload_json: JSON.stringify({ operationId: "aop_missing_old" }),
+        attempt: 1,
+        lease_token: "ltm",
+        lease_expires_at_ms: null,
+        confirmed_lease_token: "ltm",
+        confirmed_receipt: "run:rm",
+        confirmed_at: isoAt(-50 * DAY_MS),
+        created_at: isoAt(-51 * DAY_MS),
+      },
+      {
+        id: "wfd_new_decision",
+        workspace_id: workspaceId,
+        event_id: "evt_new_decision",
+        event_type: "approval.decision.committed",
+        payload_json: "{}",
+        attempt: 1,
+        lease_token: "ltd",
+        lease_expires_at_ms: null,
+        confirmed_lease_token: "ltd",
+        confirmed_receipt: "run:rd",
+        confirmed_at: isoAt(-35 * DAY_MS),
+        created_at: isoAt(-36 * DAY_MS),
+      },
+    ]).execute();
+    expect(await db.uow.run((r) => r.workflowDeliveries.purgeConfirmedBefore!(isoAt(-30 * DAY_MS), 1))).toBe(1);
+    expect(
+      (await db.kysely.selectFrom("workflow_deliveries").select("id")
+        .where("id", "in", ["wfd_old_orphan", "wfd_new_decision"]).execute()).map((r) => r.id),
+    ).toEqual(["wfd_new_decision"]);
+
+    // Round 4 P2-2: SQLite NULL primary key digest rows must not loop pagination forever.
+    // Round 5 P3-1: Empty-string primary key digest rows must be counted when deleted.
+    if (targetDb === "sqlite") {
+      await db.kysely.insertInto("business_apps").values({
+        id: "bap_reg_null",
+        workspace_id: workspaceId,
+        display_name: "Reg Null App",
+        origin: "https://null-app.example.test",
+        owner_id: uid,
+        status: "active",
+        operations_json: "[]",
+        project_ids_json: "[]",
+        version: 1,
+      } as never).execute();
+      await db.kysely.insertInto("business_app_credentials").values({
+        digest: "bac_reg_null",
+        app_id: "bap_reg_null",
+        valid_until: null,
+      } as never).execute();
+      await db.kysely.insertInto("business_app_tokens").values([
+        { digest: null as unknown as string, credential_digest: "bac_reg_null", audience: "aud", expires_at: isoAt(-5 * DAY_MS) },
+        { digest: "bat_expired_after_null", credential_digest: "bac_reg_null", audience: "aud", expires_at: isoAt(-40 * DAY_MS) },
+      ]).execute();
+      const nullSafeRes = await db.uow.run((r) =>
+        r.retention!.collectExpiredAuth!(isoAt(-30 * DAY_MS), 1, baseIso),
+      );
+      expect(nullSafeRes.businessAppTokensPurged).toBe(1);
+      expect(
+        (await db.kysely.selectFrom("business_app_tokens").select("digest").execute()).map((r) => r.digest),
+      ).toEqual([null]);
+
+      await db.kysely.insertInto("business_app_tokens").values({
+        digest: "",
+        credential_digest: "bac_reg_null",
+        audience: "aud",
+        expires_at: isoAt(-40 * DAY_MS),
+      }).execute();
+      const emptyPkRes = await db.uow.run((r) =>
+        r.retention!.collectExpiredAuth!(isoAt(-30 * DAY_MS), 1, baseIso),
+      );
+      expect(emptyPkRes.businessAppTokensPurged).toBe(1);
+      expect(
+        (await db.kysely.selectFrom("business_app_tokens").select("digest").execute()).map((r) => r.digest),
+      ).toEqual([null]);
+    }
+
+    // Round 3 P2-3: Non-canonical timezone-offset cutoff is canonicalized to UTC before SQL execution.
+    await db.kysely.insertInto("auth_session").values([
+      {
+        id: "sess_tz_keep",
+        expiresAt: "2026-07-01T07:00:00.000Z",
+        token: "tok_tz_keep",
+        createdAt: "2026-06-01T00:00:00.000Z",
+        updatedAt: "2026-06-01T00:00:00.000Z",
+        ipAddress: null,
+        userAgent: null,
+        userId: authUserId,
+      },
+      {
+        id: "sess_tz_purge",
+        expiresAt: "2026-07-01T05:00:00.000Z",
+        token: "tok_tz_purge",
+        createdAt: "2026-06-01T00:00:00.000Z",
+        updatedAt: "2026-06-01T00:00:00.000Z",
+        ipAddress: null,
+        userAgent: null,
+        userId: authUserId,
+      },
+    ] as never).execute();
+    // 2026-07-01T15:00:00+09:00 === 2026-07-01T06:00:00.000Z
+    const tzAuthRes = await db.uow.run((r) =>
+      r.retention!.collectExpiredAuth!("2026-07-01T15:00:00+09:00", 10, baseIso),
+    );
+    expect(tzAuthRes.authSessionsPurged).toBe(1);
+    expect(
+      (await db.kysely.selectFrom("auth_session").select("id")
+        .where("id", "in", ["sess_tz_keep", "sess_tz_purge"]).execute()).map((r) => r.id),
+    ).toEqual(["sess_tz_keep"]);
+
+    await db.close();
+    if (targetDb === "sqlite" && isolated.sqliteFilePath) {
+      const native = openSqliteConnection(isolated.sqliteFilePath);
+      try {
+        expect(native.pragma("foreign_key_check")).toEqual([]);
+      } finally {
+        native.close();
+      }
+    }
+  });
+
   it("exposes replayBacklog, attachmentGcBacklog, and stalled recovery on /healthz and /metrics", async () => {
     const db = (await createIsolatedDb()).openClient();
     await db.migrate();
@@ -2433,6 +4021,27 @@ describe(`Stage 2 PR 13a retention windows (${targetDb})`, () => {
       aiExecutionLogsPurged: 0,
       aiProposalsPurged: 0,
       csvExportJobsPurged: 0,
+      businessSnapshotsPurged: 0,
+      workflowDeliveriesPurged: 0,
+      taskRecurrenceRunsPurged: 0,
+      githubWebhookDeliveriesPurged: 0,
+      expiredAuth: {
+        authSessionsPurged: 0,
+        authVerificationsPurged: 0,
+        oauthAccessTokensPurged: 0,
+        oauthRefreshTokensPurged: 0,
+        oauthClientAssertionsPurged: 0,
+        passwordResetTokensPurged: 0,
+        bootstrapTokensPurged: 0,
+        workspaceInvitationsPurged: 0,
+        businessAppTokensPurged: 0,
+        workerTokensPurged: 0,
+      },
+      timelineCursorsPurged: 0,
+      inboxItemsPurged: 0,
+      userRecentItemsPurged: 0,
+      retentionAuditArchivePurged: 0,
+      workerAuditPurged: 0,
     });
 
     const remainingOutbox = await db.kysely

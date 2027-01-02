@@ -1826,7 +1826,15 @@ export interface OutboxRepository {
   markRetry?(input: MarkOutboxRetryInput): Promise<boolean>;
   getQueueStats?(nowIso: string): Promise<OutboxQueueStats>;
   getUndeliveredBacklogStats?(nowIso: string): Promise<OutboxBacklogStats>;
-  purgeDeliveredBefore?(beforeIso: string, limit?: number): Promise<number>;
+  purgeDeliveredBefore?(
+    beforeIso: string,
+    limit?: number,
+    options?: { respectBusinessSnapshots?: boolean },
+  ): Promise<number>;
+  purgeBusinessSnapshotsBefore?(
+    beforeIso: string,
+    limit?: number,
+  ): Promise<number>;
 }
 
 export interface IdempotencyRepository {
@@ -2951,6 +2959,7 @@ export interface WorkflowDeliveryRepository {
     receipt: string;
     confirmedAt: string;
   }): Promise<boolean>;
+  purgeConfirmedBefore?(beforeIso: string, limit?: number): Promise<number>;
 }
 
 export type HostPortCommandType = "apply" | "close" | "record";
@@ -3596,6 +3605,7 @@ export interface AiUsageTotals {
 export interface AiExecutionStats {
   readonly inFlight: number;
   readonly expiredInFlight: number;
+  readonly oldestExpiredInFlightAt?: string | null;
   readonly succeeded: number;
   readonly failed: number;
   readonly denied: number;
@@ -3644,7 +3654,11 @@ export interface AiRepository {
     sinceIso: string,
   ): Promise<AiUsageTotals>;
   getExecutionStats?(nowIso: string): Promise<AiExecutionStats>;
-  purgeExecutionLogsBefore?(beforeIso: string, limit?: number): Promise<number>;
+  purgeExecutionLogsBefore?(
+    beforeIso: string,
+    limit?: number,
+    nowIso?: string,
+  ): Promise<number>;
   purgeProposalsBefore?(beforeIso: string, limit?: number): Promise<number>;
 }
 
@@ -3895,6 +3909,10 @@ export interface TaskRecurrenceRepository {
     spawnedTaskId: TaskPublicId | null;
     createdAt: string;
   }): Promise<TaskRecurrenceRunRecord | null>;
+  purgeHistoricalRunsBefore?(
+    beforeIso: string,
+    limit?: number,
+  ): Promise<number>;
 }
 
 export interface CsvExportJobRepository {
@@ -4501,6 +4519,7 @@ export interface DevFlowRepository {
     projectId: ProjectId,
     limit: number,
   ): Promise<GithubWebhookDeliveryRecord[]>;
+  purgeDeliveriesBefore?(beforeIso: string, limit?: number): Promise<number>;
   upsertTaskGithubLink(
     input: TaskGithubLinkRecord,
   ): Promise<TaskGithubLinkRecord>;

@@ -51,6 +51,9 @@ describe("retentionCutoffs (unit)", () => {
     expect(c.inboxRead).toBe(new Date(now.getTime() - 5 * DAY_MS).toISOString());
     expect(c.inboxUnread).toBe(new Date(now.getTime() - 15 * DAY_MS).toISOString());
     expect(c.recent).toBe(new Date(now.getTime() - 7 * DAY_MS).toISOString());
+    expect(c.businessSnapshots).toBe(new Date(now.getTime() - 30 * DAY_MS).toISOString());
+    expect(c.expiredAuth).toBe(new Date(now.getTime() - 30 * DAY_MS).toISOString());
+    expect(c.aiStuckLease).toBe(new Date(now.getTime() - 3_600_000).toISOString());
     expect(c.disabledUserReview).toBe(new Date(now.getTime() - 14 * DAY_MS).toISOString());
     // Fixed replay contract remains 30 days regardless of custom trashDays
     expect(c.replayResponse).toBe(new Date(now.getTime() - 30 * DAY_MS).toISOString());
@@ -156,6 +159,11 @@ describe("resolveRetentionPolicyFromEnv (unit)", () => {
       scheduledJobRunsMs: 12 * DAY_MS,
       aiExecutionLogsMs: 32 * DAY_MS,
       aiProposalsMs: 18 * DAY_MS,
+      businessSnapshotsMs: 25 * DAY_MS,
+      expiredAuthMs: 7 * DAY_MS,
+      workflowDeliveriesMs: 15 * DAY_MS,
+      taskRecurrenceRunsMs: 12 * DAY_MS,
+      githubWebhookDeliveriesMs: 15 * DAY_MS,
     });
   });
 
@@ -228,16 +236,21 @@ describe("resolveRetentionPolicyFromEnv (unit)", () => {
     expect(
       getRetentionPolicyWarnings({ ...DEFAULT_RETENTION_POLICY, auditYears: 7 }),
     ).toEqual([]);
+    expect(
+      getRetentionPolicyWarnings({
+        ...DEFAULT_RETENTION_POLICY,
+        businessSnapshotsDays: 14,
+        expiredAuthDays: 7,
+      }),
+    ).toEqual([]);
     const warnings = getRetentionPolicyWarnings({
       ...DEFAULT_RETENTION_POLICY,
       auditYears: 3,
       businessSnapshotsDays: 14,
       expiredAuthDays: 7,
     });
-    expect(warnings).toHaveLength(3);
+    expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("PROOD_RETENTION_AUDIT_YEARS");
     expect(warnings[0]).toContain("3");
-    expect(warnings[1]).toContain("PROOD_RETENTION_BUSINESS_SNAPSHOTS_DAYS");
-    expect(warnings[2]).toContain("PROOD_RETENTION_EXPIRED_AUTH_DAYS");
   });
 });

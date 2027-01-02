@@ -4,7 +4,7 @@ import { saveActivity } from "../task-activity.js";
 import { archiveAudit } from "./retention.js";
 import { auditProjection, auditTarget } from "../audit-projection.js";
 import { businessEvents, businessSnapshot } from "../business-events.js";
-import { type KyselyRepoContext, runQuery, toOutboxEventRecord } from "./shared.js";
+import { extractSafeOperationId, extractSafeRequestId, type KyselyRepoContext, runQuery, toOutboxEventRecord } from "./shared.js";
 import { indexTimelineEvents } from "../timeline-index.js";
 import { sql } from "kysely";
 import type {
@@ -353,6 +353,7 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
     async purgeDeliveredBefore(
       beforeIso: string,
       limit?: number,
+      options?: { respectBusinessSnapshots?: boolean },
     ): Promise<number> {
       const bounded =
         limit === undefined
@@ -363,7 +364,34 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
       }
       const limitClause =
         bounded === undefined ? sql`` : sql`LIMIT ${bounded}`;
+      const respectSnapshots =
+        options?.respectBusinessSnapshots === true &&
+        ctx.schemaCapabilities?.hasBusinessEvents !== false;
+      const snapshotGuard = (alias: "outbox_events" | "o") => {
+        const ref = sql.raw(alias);
+        const deliveryHold = sql`
+          AND NOT EXISTS (
+            SELECT 1 FROM automation_deliveries d
+            WHERE d.event_id = ${ref}.event_id
+              AND d.run_id IS NULL
+              AND (d.reason IS NULL OR d.dispatch_uncertain = 1)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM workflow_deliveries w
+            WHERE w.event_id = ${ref}.event_id
+              AND w.confirmed_at IS NULL
+          )
+        `;
+        return respectSnapshots
+          ? sql`${deliveryHold}
+              AND NOT EXISTS (
+                SELECT 1 FROM business_event_data b
+                WHERE b.event_id = ${ref}.event_id
+              )`
+          : deliveryHold;
+      };
       const candidates = sql`delivery_status = 'delivered' AND delivered_at < ${beforeIso}
+          ${snapshotGuard("o")}
           ORDER BY delivered_at ASC, id ASC ${limitClause}`;
       await archiveAudit(ctx, candidates);
       // Detect collisions or corrupted copies before permitting cascading deletion.
@@ -381,15 +409,16 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
           AND a.project_id IS NOT DISTINCT FROM o.project_id
       )`;
       const mismatch = await runQuery(() => sql`
-        SELECT 1 FROM (SELECT * FROM outbox_events WHERE ${candidates}) o
+        SELECT 1 FROM (SELECT * FROM outbox_events o WHERE ${candidates}) o
         WHERE NOT ${verified} LIMIT 1
       `.execute(executor), mapError, assertActive);
       if (mismatch.rows.length) throw new Error("Audit archive verification failed");
       const res = await runQuery(
         () => sql<{ id: string }>`
           DELETE FROM outbox_events AS o
-          WHERE o.id IN (SELECT id FROM outbox_events WHERE ${candidates})
+          WHERE o.id IN (SELECT o.id FROM outbox_events o WHERE ${candidates})
             AND o.delivery_status='delivered' AND o.delivered_at < ${beforeIso}
+            ${snapshotGuard("o")}
             AND ${verified}
           RETURNING id
         `.execute(executor),
@@ -397,6 +426,235 @@ export function createOutboxAndRealtimeRepositories(ctx: KyselyRepoContext) {
         assertActive,
       );
       return res.rows.length;
+    },
+
+    async purgeBusinessSnapshotsBefore(
+      beforeIso: string,
+      limit = 500,
+    ): Promise<number> {
+      if (ctx.schemaCapabilities?.hasBusinessEvents === false) {
+        return 0;
+      }
+      const bounded = Math.max(0, Math.min(10_000, Math.trunc(limit)));
+      if (bounded === 0) {
+        return 0;
+      }
+      // Independently collect event-time business snapshots once they are older
+      // than businessSnapshotsDays and no unresolved automation/workflow delivery
+      // or open approval operation references the event. Never depends on outbox
+      // delivery_status.
+      const approvalEventTypes = [
+        "dueChange.requested",
+        "changeSet.requested",
+        "task.approval.requested",
+        "approval.reassigned",
+        "task.dueDateChanged",
+        "task.changeSetApplied",
+        "operation.canceled",
+        "approval.decision.committed",
+      ] as const;
+      const approvalEventTypeSet = new Set<string>(approvalEventTypes);
+      const approvalTypesSql = sql.join(
+        approvalEventTypes.map((t) => sql`${t}`),
+        sql`, `,
+      );
+
+      // Single chronological keyset scan across both ordinary and approval
+      // snapshots so sustained arrivals of ordinary rows never starve older
+      // eligible approval snapshots, and protected open operations never starve
+      // newer rows.
+      const pageSize = Math.min(500, bounded);
+      let cursorOccurredAt: string | null = null;
+      let cursorEventId: string | null = null;
+      const eligibleIds: string[] = [];
+
+      while (eligibleIds.length < bounded) {
+        const cursorFilter: ReturnType<typeof sql> =
+          cursorOccurredAt !== null && cursorEventId !== null
+            ? sql`AND (o.occurred_at > ${cursorOccurredAt} OR (o.occurred_at = ${cursorOccurredAt} AND b.event_id > ${cursorEventId}))`
+            : sql``;
+        const page = await runQuery(
+          () => sql<{
+            event_id: string;
+            occurred_at: string;
+            event_type: string;
+            workspace_id: string | null;
+            snapshot_json: string | null;
+          }>`
+            SELECT
+              b.event_id,
+              o.occurred_at,
+              o.event_type,
+              o.workspace_id,
+              CASE WHEN o.event_type IN (${approvalTypesSql}) THEN b.snapshot_json ELSE NULL END AS snapshot_json
+            FROM business_event_data b
+            INNER JOIN outbox_events o ON o.event_id = b.event_id
+            WHERE o.occurred_at < ${beforeIso}
+              AND NOT EXISTS (
+                SELECT 1
+                FROM automation_deliveries d
+                WHERE d.event_id = o.event_id
+                  AND d.run_id IS NULL
+                  AND (d.reason IS NULL OR d.dispatch_uncertain = 1)
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM workflow_deliveries w
+                WHERE w.event_id = o.event_id
+                  AND w.confirmed_at IS NULL
+              )
+              ${cursorFilter}
+            ORDER BY o.occurred_at ASC, b.event_id ASC
+            LIMIT ${pageSize}
+          `.execute(executor),
+          mapError,
+          assertActive,
+        );
+        if (page.rows.length === 0) {
+          break;
+        }
+        const last = page.rows[page.rows.length - 1]!;
+        cursorOccurredAt = last.occurred_at;
+        cursorEventId = last.event_id;
+
+        const opRefs = new Map<string, { workspaceId: string; operationId: string }>();
+        const opsByWorkspace = new Map<string, Set<string>>();
+        const reqRefs = new Map<string, { workspaceId: string; requestId: string }>();
+        const reqsByWorkspace = new Map<string, Set<string>>();
+        for (const row of page.rows) {
+          if (!approvalEventTypeSet.has(row.event_type) || !row.workspace_id || !row.snapshot_json) {
+            continue;
+          }
+          const opId = extractSafeOperationId(row.snapshot_json, {
+            allowNestedDecision: true,
+          });
+          if (opId) {
+            opRefs.set(row.event_id, { workspaceId: row.workspace_id, operationId: opId });
+            let set = opsByWorkspace.get(row.workspace_id);
+            if (!set) {
+              set = new Set();
+              opsByWorkspace.set(row.workspace_id, set);
+            }
+            set.add(opId);
+            continue;
+          }
+          const reqId = extractSafeRequestId(row.snapshot_json);
+          if (!reqId) continue;
+          reqRefs.set(row.event_id, { workspaceId: row.workspace_id, requestId: reqId });
+          let reqSet = reqsByWorkspace.get(row.workspace_id);
+          if (!reqSet) {
+            reqSet = new Set();
+            reqsByWorkspace.set(row.workspace_id, reqSet);
+          }
+          reqSet.add(reqId);
+        }
+        const resolvedOpByReq = new Map<string, string>();
+        for (const [workspaceId, reqIdSet] of reqsByWorkspace) {
+          const reqIds = Array.from(reqIdSet);
+          for (let i = 0; i < reqIds.length; i += 200) {
+            const chunk = reqIds.slice(i, i + 200);
+            const rows = await runQuery(
+              () =>
+                executor
+                  .selectFrom("task_approvals")
+                  .select(["id", "operation_id"])
+                  .where("workspace_id", "=", workspaceId)
+                  .where("id", "in", chunk)
+                  .where("operation_id", "is not", null)
+                  .execute(),
+              mapError,
+              assertActive,
+            );
+            for (const r of rows) {
+              if (!r.operation_id) continue;
+              resolvedOpByReq.set(`${workspaceId}\0${r.id}`, r.operation_id);
+            }
+          }
+        }
+        for (const [eventId, ref] of reqRefs) {
+          const operationId = resolvedOpByReq.get(`${ref.workspaceId}\0${ref.requestId}`);
+          if (!operationId) continue;
+          opRefs.set(eventId, { workspaceId: ref.workspaceId, operationId });
+          let set = opsByWorkspace.get(ref.workspaceId);
+          if (!set) {
+            set = new Set();
+            opsByWorkspace.set(ref.workspaceId, set);
+          }
+          set.add(operationId);
+        }
+        const openOps = new Set<string>();
+        for (const [workspaceId, opIdSet] of opsByWorkspace) {
+          const opIds = Array.from(opIdSet);
+          for (let i = 0; i < opIds.length; i += 200) {
+            const chunk = opIds.slice(i, i + 200);
+            const rows = await runQuery(
+              () =>
+                executor
+                  .selectFrom("approval_operations")
+                  .select(["id"])
+                  .where("workspace_id", "=", workspaceId)
+                  .where("state", "=", "open")
+                  .where("id", "in", chunk)
+                  .execute(),
+              mapError,
+              assertActive,
+            );
+            for (const r of rows) {
+              openOps.add(`${workspaceId}\0${r.id}`);
+            }
+          }
+        }
+        for (const row of page.rows) {
+          if (eligibleIds.length >= bounded) break;
+          if (!approvalEventTypeSet.has(row.event_type)) {
+            eligibleIds.push(row.event_id);
+            continue;
+          }
+          const ref = opRefs.get(row.event_id);
+          if (!ref || !openOps.has(`${ref.workspaceId}\0${ref.operationId}`)) {
+            eligibleIds.push(row.event_id);
+          }
+        }
+        if (page.rows.length < pageSize) {
+          break;
+        }
+      }
+
+      let deletedCount = 0;
+      for (let i = 0; i < eligibleIds.length; i += 200) {
+        const chunk = eligibleIds.slice(i, i + 200);
+        const idsSql = sql.join(chunk.map((id) => sql`${id}`), sql`, `);
+        const res = await runQuery(
+          () => sql<{ event_id: string }>`
+            DELETE FROM business_event_data
+            WHERE event_id IN (${idsSql})
+              AND EXISTS (
+                SELECT 1
+                FROM outbox_events o
+                WHERE o.event_id = business_event_data.event_id
+                  AND o.occurred_at < ${beforeIso}
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM automation_deliveries d
+                WHERE d.event_id = business_event_data.event_id
+                  AND d.run_id IS NULL
+                  AND (d.reason IS NULL OR d.dispatch_uncertain = 1)
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM workflow_deliveries w
+                WHERE w.event_id = business_event_data.event_id
+                  AND w.confirmed_at IS NULL
+              )
+            RETURNING event_id
+          `.execute(executor),
+          mapError,
+          assertActive,
+        );
+        deletedCount += res.rows.length;
+      }
+      return deletedCount;
     },
   };
 
