@@ -3,7 +3,7 @@ import { replayChecks } from "./control-replay-checks.mjs";
 // Run separately from V8 coverage so the trace hooks cannot change its denominator.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
+import { vitest } from "./vitest-cli.mjs";
 import { join, resolve } from "node:path";
 import { contracts } from "./control-contracts.mjs";
 import { cohorts } from "./rejection-contracts.mjs";
@@ -14,7 +14,6 @@ if (!process.env.DATABASE_URL) throw Error("Set DATABASE_URL for isolated Postgr
 if (process.env.PROOD_RACE_PLAN) throw Error("Race instrumentation is not supported here");
 const plan = [...rejectionPlan(contracts, cohorts, sessionWrites), ...successPlan(contracts), ...replayChecks, ...permissionChecks];
 const files = [...new Set(plan.map(c => "tests/" + c.file + ".test.ts"))];
-const vitest = createRequire(import.meta.url).resolve("vitest/vitest.mjs");
 mkdirSync("coverage", { recursive: true });
 const dir = mkdtempSync(resolve("coverage", "rejection-"));
 try {
